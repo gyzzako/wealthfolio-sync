@@ -1,0 +1,524 @@
+package coinbase
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/shopspring/decimal"
+
+	"github.com/example/wealthfolio-sync/internal/connectors"
+	"github.com/example/wealthfolio-sync/internal/database"
+	"github.com/example/wealthfolio-sync/internal/models"
+)
+
+const (
+	testKey        = "test-cb-key"
+	testSecret     = "c2VjcmV0" // base64-encoded test secret (not real)
+	testPassphrase = "test-cb-passphrase"
+)
+
+func setTestEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("COINBASE_API_KEY", testKey)
+	t.Setenv("COINBASE_API_SECRET", testSecret)
+	t.Setenv("COINBASE_API_PASSPHRASE", testPassphrase)
+}
+
+func openTestDB(t *testing.T) *database.DB {
+	t.Helper()
+	db, err := database.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if err := database.Migrate(db); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	return db
+}
+
+func newFastConnector(db *database.DB, baseURL string) *CoinbaseConnector {
+	c := newWithBaseURL(db, baseURL, 0, false)
+	c.client.MinInterval = 0
+	c.client.MaxRetries = 0
+	return c
+}
+
+func ledgerRecord(id, typ, amount, createdAt string, details map[string]string) map[string]interface{} {
+	return map[string]interface{}{
+		"id":         id,
+		"amount":     amount,
+		"balance":    "0.0000000000",
+		"created_at": createdAt,
+		"type":       typ,
+		"details":    details,
+	}
+}
+
+func TestName(t *testing.T) {
+	c := newFastConnector(openTestDB(t), "http://unused.invalid")
+	if c.Name() != "coinbase" {
+		t.Fatalf("expected coinbase, got %s", c.Name())
+	}
+}
+
+func TestSyncWithoutCredentialsReturnsError(t *testing.T) {
+	os.Unsetenv("COINBASE_API_KEY")
+	os.Unsetenv("COINBASE_API_SECRET")
+	os.Unsetenv("COINBASE_API_PASSPHRASE")
+	c := newFastConnector(openTestDB(t), "http://unused.invalid")
+	_, err := c.Sync(context.Background(), connectors.SyncState{Source: "coinbase"})
+	if err == nil {
+		t.Fatal("expected error when credentials are missing")
+	}
+}
+
+type keyCapture struct {
+	key, sign, timestamp, passphrase, path string
+}
+
+func TestSigningIsCorrect(t *testing.T) {
+	setTestEnv(t)
+
+	var got keyCapture
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = keyCapture{
+			key:        r.Header.Get("CB-ACCESS-KEY"),
+			sign:       r.Header.Get("CB-ACCESS-SIGN"),
+			timestamp:  r.Header.Get("CB-ACCESS-TIMESTAMP"),
+			passphrase: r.Header.Get("CB-ACCESS-PASSPHRASE"),
+			path:       r.URL.Path,
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`[]`))
+	}))
+	defer server.Close()
+
+	c := newFastConnector(openTestDB(t), server.URL)
+	c.now = func() time.Time {
+		return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	}
+
+	_, err := c.Sync(context.Background(), connectors.SyncState{Source: "coinbase"})
+	if err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+
+	if got.timestamp == "" {
+		t.Fatal("server never hit")
+	}
+	if got.key != testKey {
+		t.Errorf("CB-ACCESS-KEY mismatch: %s", got.key)
+	}
+	if got.passphrase != testPassphrase {
+		t.Errorf("CB-ACCESS-PASSPHRASE mismatch: %s", got.passphrase)
+	}
+	if _, err := strconv.Atoi(got.timestamp); err != nil {
+		t.Fatalf("timestamp not an integer: %q", got.timestamp)
+	}
+
+	// Recompute expected signature: Base64(HMAC-SHA256(base64-decoded secret,
+	// timestamp+"GET"+path)).
+	raw, err := base64.StdEncoding.DecodeString(testSecret)
+	if err != nil {
+		t.Fatalf("decode test secret: %v", err)
+	}
+	h := hmac.New(sha256.New, raw)
+	h.Write([]byte(got.timestamp + "GET" + got.path))
+	expected := base64.StdEncoding.EncodeToString(h.Sum(nil))
+	if got.sign != expected {
+		t.Errorf("signature mismatch:\n got: %s\nwant: %s", got.sign, expected)
+	}
+}
+
+func TestSyncSuccessNormalizesTransactions(t *testing.T) {
+	setTestEnv(t)
+	db := openTestDB(t)
+
+	accounts := []map[string]interface{}{
+		{"id": "acc-1", "currency": "USD", "balance": "100", "available": "100", "profile_id": "p-1", "trading_enabled": true},
+	}
+	ledger := []map[string]interface{}{
+		ledgerRecord("le-1", "match", "-3.2200000000000000", "2026-01-02T03:00:00Z",
+			map[string]string{
+				"product_id": "BTC-USD",
+				"side":       "buy",
+				"size":       "0.50000000",
+				"price":      "400.23000000",
+				"trade_id":   "42",
+			}),
+		ledgerRecord("le-2", "fee", "-0.5000000000000000", "2026-01-02T03:05:00Z",
+			map[string]string{"trade_id": "42"}),
+		ledgerRecord("le-3", "transfer", "50.0000000000000000", "2026-01-02T03:10:00Z",
+			map[string]string{"from": "acc-x", "to": "acc-y"}),
+		ledgerRecord("le-4", "rebate", "0.1000000000000000", "2026-01-02T03:15:00Z",
+			map[string]string{}),
+	}
+	transfers := []map[string]interface{}{
+		{"id": "tr-1", "type": "deposit", "currency": "USD", "amount": "25.00000000", "created_at": "2026-01-02T03:20:00Z", "completed_at": "2026-01-02T03:20:05Z", "details": map[string]string{}},
+		{"id": "tr-2", "type": "withdraw", "currency": "USD", "amount": "10.00000000", "created_at": "2026-01-02T03:30:00Z", "completed_at": "2026-01-02T03:30:05Z", "details": map[string]string{}},
+	}
+
+	server := newCoinbaseServer(t, accounts, ledger, transfers)
+	defer server.Close()
+
+	c := newFastConnector(db, server.URL)
+	c.now = func() time.Time { return time.Date(2026, 1, 2, 3, 30, 0, 0, time.UTC) }
+
+	res, err := c.Sync(context.Background(), connectors.SyncState{Source: "coinbase"})
+	if err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	if res.NewCount != 6 {
+		t.Errorf("expected 6 new transactions, got %d (duplicates=%d errors=%d)", res.NewCount, res.Duplicates, res.Errors)
+	}
+	for _, typ := range []string{"BUY", "FEE", "TRANSFER", "REWARD", "DEPOSIT", "WITHDRAWAL"} {
+		if res.ByType[typ] != 1 {
+			t.Errorf("expected 1 %s transaction in breakdown, got %v", typ, res.ByType)
+		}
+	}
+
+	rows, err := db.Query("SELECT external_id, type, asset FROM transactions WHERE source='coinbase' ORDER BY external_id")
+	if err != nil {
+		t.Fatalf("query: %v", err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var id, typ, asset string
+		if err := rows.Scan(&id, &typ, &asset); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		got = append(got, fmt.Sprintf("%s:%s:%s", id, typ, asset))
+	}
+
+	want := map[string]bool{
+		"le-1:BUY:BTC":        false,
+		"le-2:FEE:USD":        false,
+		"le-3:TRANSFER:USD":   false,
+		"le-4:REWARD:USD":     false,
+		"tr-1:DEPOSIT:USD":    false,
+		"tr-2:WITHDRAWAL:USD": false,
+	}
+	for _, g := range got {
+		for k := range want {
+			if k == g {
+				want[k] = true
+			}
+		}
+	}
+	for k, found := range want {
+		if !found {
+			t.Errorf("expected transaction %s, got: %v", k, got)
+		}
+	}
+}
+
+func TestSyncDryRunWritesNothing(t *testing.T) {
+	setTestEnv(t)
+	db := openTestDB(t)
+
+	accounts := []map[string]interface{}{
+		{"id": "acc-1", "currency": "USD", "balance": "100", "available": "100", "profile_id": "p-1", "trading_enabled": true},
+	}
+	ledger := []map[string]interface{}{
+		ledgerRecord("le-1", "match", "-3.2200000000000000", "2026-01-02T03:00:00Z",
+			map[string]string{"product_id": "BTC-USD", "side": "buy", "size": "0.50000000", "price": "400.23000000", "trade_id": "42"}),
+	}
+	transfers := []map[string]interface{}{
+		{"id": "tr-1", "type": "deposit", "currency": "USD", "amount": "25.00000000", "created_at": "2026-01-02T03:20:00Z", "completed_at": "2026-01-02T03:20:05Z", "details": map[string]string{}},
+	}
+
+	server := newCoinbaseServer(t, accounts, ledger, transfers)
+	defer server.Close()
+
+	c := newWithBaseURL(db, server.URL, 0, true)
+	c.now = func() time.Time { return time.Date(2026, 1, 2, 3, 30, 0, 0, time.UTC) }
+
+	res, err := c.Sync(context.Background(), connectors.SyncState{Source: "coinbase"})
+	if err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	if res.NewCount != 2 {
+		t.Errorf("expected 2 would-insert transactions, got %d (duplicates=%d errors=%d)", res.NewCount, res.Duplicates, res.Errors)
+	}
+	if res.ByType["BUY"] != 1 || res.ByType["DEPOSIT"] != 1 {
+		t.Errorf("expected BUY=1 and DEPOSIT=1 in breakdown, got %v", res.ByType)
+	}
+
+	var txCount, syncStateCount int
+	if err := db.QueryRow("SELECT COUNT(*) FROM transactions WHERE source='coinbase'").Scan(&txCount); err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if txCount != 0 {
+		t.Errorf("expected 0 transactions in db, got %d", txCount)
+	}
+	if err := db.QueryRow("SELECT COUNT(*) FROM sync_states WHERE source='coinbase'").Scan(&syncStateCount); err != nil {
+		t.Fatalf("count sync states: %v", err)
+	}
+	if syncStateCount != 0 {
+		t.Errorf("expected 0 sync_states rows in dry-run, got %d", syncStateCount)
+	}
+}
+
+func TestSyncDedupsExistingEntries(t *testing.T) {
+	setTestEnv(t)
+	db := openTestDB(t)
+
+	accounts := []map[string]interface{}{
+		{"id": "acc-1", "currency": "USD", "balance": "100", "available": "100", "profile_id": "p-1", "trading_enabled": true},
+	}
+	ledger := []map[string]interface{}{
+		ledgerRecord("le-1", "match", "-3.22", "2026-01-02T03:00:00Z",
+			map[string]string{"product_id": "BTC-USD", "side": "buy", "size": "0.5", "price": "400.23"}),
+	}
+
+	server := newCoinbaseServer(t, accounts, ledger, []map[string]interface{}{})
+	defer server.Close()
+
+	c := newFastConnector(db, server.URL)
+	ctx := context.Background()
+
+	res1, err := c.Sync(ctx, connectors.SyncState{Source: "coinbase"})
+	if err != nil {
+		t.Fatalf("sync 1: %v", err)
+	}
+	if res1.NewCount != 1 {
+		t.Fatalf("expected 1 new, got %d", res1.NewCount)
+	}
+
+	res2, err := c.Sync(ctx, connectors.SyncState{Source: "coinbase"})
+	if err != nil {
+		t.Fatalf("sync 2: %v", err)
+	}
+	if res2.NewCount != 0 || res2.Duplicates != 1 {
+		t.Errorf("expected 0 new / 1 duplicate on re-run, got new=%d dup=%d", res2.NewCount, res2.Duplicates)
+	}
+}
+
+func TestPerAccountFailureIsIsolated(t *testing.T) {
+	setTestEnv(t)
+	db := openTestDB(t)
+
+	accounts := []map[string]interface{}{
+		{"id": "acc-bad", "currency": "USD", "balance": "0", "available": "0", "profile_id": "p-1", "trading_enabled": true},
+		{"id": "acc-good", "currency": "USD", "balance": "0", "available": "0", "profile_id": "p-1", "trading_enabled": true},
+	}
+	ledgerGood := []map[string]interface{}{
+		ledgerRecord("le-ok", "match", "-6.44", "2026-01-02T03:00:00Z",
+			map[string]string{"product_id": "BTC-USD", "side": "sell", "size": "0.5", "price": "400.23"}),
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/accounts":
+			j, _ := json.Marshal(accounts)
+			w.Write(j)
+		case r.URL.Path == "/accounts/acc-bad/ledger":
+			w.WriteHeader(http.StatusInternalServerError)
+			w.Write([]byte(`{"message":"internal"}`))
+		case r.URL.Path == "/accounts/acc-good/ledger":
+			j, _ := json.Marshal(ledgerGood)
+			w.Write(j)
+		case r.URL.Path == "/accounts/acc-bad/transfers", r.URL.Path == "/accounts/acc-good/transfers":
+			w.Write([]byte(`[]`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	c := newFastConnector(db, server.URL)
+	res, err := c.Sync(context.Background(), connectors.SyncState{Source: "coinbase"})
+	if err == nil {
+		t.Fatal("expected error to be returned when an account's ledger leg fails")
+	}
+	if !strings.Contains(err.Error(), "ledger(acc-bad)") {
+		t.Errorf("expected error to name the failing leg(s), got: %v", err)
+	}
+	if res.NewCount != 1 {
+		t.Errorf("expected 1 new transaction from the healthy account, got %d (errors=%d dup=%d)", res.NewCount, res.Errors, res.Duplicates)
+	}
+	if res.Errors == 0 {
+		t.Error("expected errors to be recorded for the failing account")
+	}
+}
+
+func TestLedgerPagination(t *testing.T) {
+	setTestEnv(t)
+	db := openTestDB(t)
+
+	accounts := []map[string]interface{}{
+		{"id": "acc-1", "currency": "USD", "balance": "0", "available": "0", "profile_id": "p-1", "trading_enabled": true},
+	}
+	page1 := makeLedgerEntries(100, "le-page1-")
+	page2 := makeLedgerEntries(3, "le-page2-")
+
+	var pageCalls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/accounts":
+			j, _ := json.Marshal(accounts)
+			w.Write(j)
+		case "/accounts/acc-1/ledger":
+			atomic.AddInt32(&pageCalls, 1)
+			if r.URL.Query().Get("after") == "" {
+				j, _ := json.Marshal(page1)
+				w.Write(j)
+				return
+			}
+			j, _ := json.Marshal(page2)
+			w.Write(j)
+		case "/accounts/acc-1/transfers":
+			w.Write([]byte(`[]`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	c := newFastConnector(db, server.URL)
+	c.now = func() time.Time { return time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC) }
+
+	res, err := c.Sync(context.Background(), connectors.SyncState{Source: "coinbase"})
+	if err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	if res.NewCount != 103 {
+		t.Errorf("expected 103 new ledger transactions, got %d (errors=%d dup=%d)", res.NewCount, res.Errors, res.Duplicates)
+	}
+	if atomic.LoadInt32(&pageCalls) < 2 {
+		t.Errorf("expected at least 2 ledger requests, got %d", pageCalls)
+	}
+}
+
+func makeLedgerEntries(n int, prefix string) []map[string]interface{} {
+	entries := make([]map[string]interface{}, 0, n)
+	base := time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC).UnixMilli()
+	for i := 0; i < n; i++ {
+		ts := formatTime(time.UnixMilli(base - int64(i)*1000))
+		entries = append(entries, ledgerRecord(fmt.Sprintf("%s%d", prefix, i), "match", "-1.0000000000000000", ts,
+			map[string]string{"product_id": "BTC-USD", "side": "buy", "size": "0.5", "price": "400.23"}))
+	}
+	return entries
+}
+
+func formatTime(t time.Time) string {
+	return t.UTC().Format("2006-01-02T15:04:05")
+}
+
+func newCoinbaseServer(t *testing.T, accounts, ledger, transfers []map[string]interface{}) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/accounts":
+			j, _ := json.Marshal(accounts)
+			w.Write(j)
+		case "/accounts/acc-1/ledger":
+			j, _ := json.Marshal(ledger)
+			w.Write(j)
+		case "/accounts/acc-1/transfers":
+			j, _ := json.Marshal(transfers)
+			w.Write(j)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+}
+
+func TestNormalizeLedgerMatchEntry(t *testing.T) {
+	acc := account{ID: "acc-1", Currency: "USD"}
+	rec := ledgerEntry{ID: "le-1", Amount: "-3.22", Balance: "0", CreatedAt: "2026-01-02T03:00:00Z", Type: "match", Details: map[string]string{
+		"product_id": "BTC-USD",
+		"side":       "buy",
+		"size":       "0.5",
+		"price":      "400.23",
+		"trade_id":   "42",
+	}}
+	txn, ok := normalizeLedgerEntry(rec, acc)
+	if !ok {
+		t.Fatal("expected normalization to succeed")
+	}
+	if txn.Type != models.TxTypeBuy {
+		t.Errorf("expected BUY, got %s", txn.Type)
+	}
+	if txn.Asset != "BTC" {
+		t.Errorf("expected asset BTC, got %s", txn.Asset)
+	}
+	if txn.QuoteCurrency != "USD" {
+		t.Errorf("expected quote USD, got %s", txn.QuoteCurrency)
+	}
+	if !txn.Quantity.Equal(decimal.NewFromFloat(0.5)) {
+		t.Errorf("expected quantity 0.5, got %s", txn.Quantity)
+	}
+	if !txn.Price.Equal(decimal.NewFromFloat(400.23)) {
+		t.Errorf("expected price 400.23, got %s", txn.Price)
+	}
+	if txn.Metadata["trade_id"] != "42" {
+		t.Errorf("expected trade_id in metadata, got %v", txn.Metadata)
+	}
+}
+
+func TestNormalizeTransferEntry(t *testing.T) {
+	acc := account{ID: "acc-1", Currency: "USD"}
+	rec := transferEntry{ID: "tr-1", Type: "deposit", Currency: "USD", Amount: "25.0", CreatedAt: "2026-01-02T03:20:00Z", CompletedAt: "2026-01-02T03:20:05Z", Details: map[string]string{}}
+	txn, ok := normalizeTransfer(rec, acc)
+	if !ok {
+		t.Fatal("expected normalization to succeed")
+	}
+	if txn.Type != models.TxTypeDeposit {
+		t.Errorf("expected DEPOSIT, got %s", txn.Type)
+	}
+	if !txn.Quantity.Equal(decimal.NewFromFloat(25)) {
+		t.Errorf("expected quantity 25, got %s", txn.Quantity)
+	}
+}
+
+func TestDefaultBaseURLIsCoinbaseExchange(t *testing.T) {
+	// Regression: the default must be the Coinbase Exchange API, not some
+	// other provider's URL.
+	if DefaultBaseURL != "https://api.exchange.coinbase.com" {
+		t.Fatalf("DefaultBaseURL = %q, want https://api.exchange.coinbase.com", DefaultBaseURL)
+	}
+	// And New() must wire itself to that default when COINBASE_BASE_URL is unset.
+	t.Setenv("COINBASE_BASE_URL", "")
+	c := New(openTestDB(t), 0, false)
+	if c.baseURL != DefaultBaseURL {
+		t.Fatalf("New() baseURL = %q, want the documented Exchange default %q", c.baseURL, DefaultBaseURL)
+	}
+}
+
+func TestSyncWindowUsesConfiguredInitialLookback(t *testing.T) {
+	c := newWithBaseURL(openTestDB(t), "http://unused.invalid", 7*24*time.Hour, false)
+	c.now = func() time.Time { return time.UnixMilli(1_700_000_000_000) }
+	got := c.syncWindow(connectors.SyncState{Source: "coinbase"})
+	want := time.UnixMilli(1_700_000_000_000).Add(-7 * 24 * time.Hour).UTC()
+	if !got.Equal(want) {
+		t.Fatalf("syncWindow with configured lookback = %v, want %v", got, want)
+	}
+}
+
+func TestSyncWindowDefaultsLookbackWhenZero(t *testing.T) {
+	c := newWithBaseURL(openTestDB(t), "http://unused.invalid", 0, false)
+	c.now = func() time.Time { return time.UnixMilli(1_700_000_000_000) }
+	got := c.syncWindow(connectors.SyncState{Source: "coinbase"})
+	want := time.UnixMilli(1_700_000_000_000).Add(-DefaultLookback).UTC()
+	if !got.Equal(want) {
+		t.Fatalf("syncWindow with zero lookback = %v, want default %v", got, want)
+	}
+}

@@ -1,0 +1,19 @@
+# VCS
+.git
+.gitignore
+
+# Secrets — must never reach the build context
+.env
+.env.*
+!.env.example
+
+# Local data, exports and imports (never baked into the image)
+data
+wealthfolio-exports
+archive-2026-Q3.csv
+
+# Local tooling / docs not needed for the build
+.agents
+.omp
+docs
+opencode.json

@@ -1,0 +1,5 @@
+datetime;type;asset_class;symbol;shares;price;amount;fee;tax;currency;transaction_id
+2026-01-02T03:00:00Z;BUY;stocks;AAPL;10;150,50;1.234,56;1,50;;USD;fix-dec-1
+2026-01-02T03:00:00Z;SELL;stocks;AAPL;5;155,00;1234,56;0,75;;USD;fix-dec-2
+2026-01-02T03:00:00Z;DIVIDEND;stocks;AAPL;1;42,50;1,234.56;0;;USD;fix-dec-3
+2026-01-02T03:00:00Z;TAX;cash;USD;1;0,75;-1.234,56;0;;USD;fix-dec-4

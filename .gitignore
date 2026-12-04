@@ -1,0 +1,39 @@
+# Go binaries
+wealthfolio-sync
+
+# Build artifacts
+/dist
+
+# Dependency directories
+/vendor
+
+# Go workspace
+GOPATH
+
+# Database
+*.db
+
+# Secrets — never commit real credentials
+.env
+.env.*
+!.env.example
+
+# Trade Republic imports
+/data/import/traderepublic/*
+
+# Exports
+/wealthfolio-exports/
+
+# Log files
+*.log
+
+# Local data & artifacts (never commit — may contain real transactions)
+/data/
+/.smoke-data/
+/archive-2026-Q3.csv
+
+# Tooling / harness state
+/.agents/
+/.omp/
+
+/opencode.json

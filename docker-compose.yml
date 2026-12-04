@@ -1,0 +1,15 @@
+version: "3.8"
+services:
+  wealthfolio-sync:
+    build: .
+    container_name: wealthfolio-sync
+    # Loads .env (never .env.example). Copy .env.example to .env and fill in
+    # real values before `docker compose up -d`.
+    env_file: .env
+    environment:
+      - DATA_DIR=/data
+    volumes:
+      - ./data:/data
+    ports:
+      - "8080:8080"
+    restart: unless-stopped

@@ -1,0 +1,4 @@
+datetime,type,asset_class,symbol,shares,price,amount,fee,tax,currency,transaction_id
+2026-01-02T03:00:00Z,BUY,stocks,AAPL,10,150.00,1500.00,1.50,0,USD,fix-ov-1
+2026-01-03T03:00:00Z,SELL,stocks,AAPL,5,155.00,775.00,0.75,0,USD,fix-ov-2
+2026-01-04T03:00:00Z,DIVIDEND,stocks,AAPL,1,42.50,42.50,0,0,USD,fix-ov-3
