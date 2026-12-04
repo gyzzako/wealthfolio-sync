@@ -33,7 +33,6 @@ GOPATH
 /archive-2026-Q3.csv
 
 # Tooling / harness state
-/.agents/
 /.omp/
 
 /opencode.json

@@ -12,7 +12,7 @@ spec sections are still deferred (see "Known gaps" below).
 ## Reference docs & skills
 
 - **OKX V5 API** — self-contained skill at `.agents/skills/okx-v5-api/` (MIT, generated 2026-11-03, v0.4.0, ~18 MB, 1,996 files). **Use it instead of guessing OKX endpoints**: `SKILL.md` is the router, `sites.json` maps site -> REST/WS base URL, `index/` locates the endpoint doc, `docs/` holds the per-endpoint bodies. Prefer the `okex` (Global) docs for this project — the `us`/`my`/`turkey` variants are bundled but not needed here. Focused copies of the six endpoints this connector uses live in `docs/api/okx/`. Do not edit the skill files by hand; it is generated content — re-fetch the skill from the upstream mirror if OKX docs move.
-- **Coinbase Exchange API** — reference index at `docs/api/coinbase/exchange-api-ref.txt` (accounts, ledger entries, transfers). No full docs mirror is bundled; check the official Coinbase Exchange API docs if the index is insufficient. The `cdp-api-ref.txt` in the same folder is the Coinbase Developer Platform index (wallets/payments) — not used by this project; ignore it.
+- **Coinbase Exchange API** — reference index at `docs/api/coinbase/exchange-api-ref.txt` (accounts, ledger entries, transfers). No full docs mirror is bundled; check the official Coinbase Exchange API docs if the index is insufficient.
 
 ## Commands
 
@@ -73,6 +73,9 @@ Pipeline: **Source → Normalize → Persist → Deduplicate → Export**.
   abort the others) and must persist per-source sync state.
 - Tests: mocked HTTP via `httptest` (or temp files for trade-republic); no network,
   no real keys, no sleeps beyond retry/backoff times. Keep them green.
+- Tests and fixture data are always **synthetic** — invented values, never real
+  transactions, balances, ids, or timestamps. Real data lives only in gitignored
+  files (`data/`, `archive-`*, `.smoke-data/`) and must never be committed.
 - Do not invent endpoints or fields. Unverifiable parts go behind interfaces with
   documented limitations.
 
@@ -83,6 +86,7 @@ Pipeline: **Source → Normalize → Persist → Deduplicate → Export**.
 
 ## Environment
 
-- Credentials: `.env` (gitignored) or process env; template in `.env.example`.
-- Windows/PowerShell: prefer `;` over `&&`; avoid `-replace`-style shell edits —
-  use the editor tools. `sed`, `grep`, `head`/`cat` are not available in this shell.
+- Credentials: `.env` (gitignored, never printed) or process env; template in `.env.example`.
+- Git: local repo on `main` with remote `origin` = `https://github.com/gyzzako/wealthfolio-sync.git`. Nothing is pushed without an explicit go-ahead.
+- Windows 10 host; the `bash` tool (`git`, `sed`, `grep`, etc.) is available and preferred over PowerShell `-replace`-style edits — use the editor tools for file changes.
+- Data hygiene: `.env`, `*.db`, `data/`, `.smoke-data/`, `archive-2026-Q3.csv`, `wealthfolio-exports/`, and Trade Republic imports are all gitignored. The tracked API reference docs (`.agents/skills/okx-v5-api/`, `docs/api/`) are generated/reference material — never account data.

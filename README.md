@@ -35,6 +35,14 @@ flowchart TD
     S --> E[Wealthfolio CSV exporter]
 ```
 
+## Repository
+
+Git on branch `main` (remote `origin`: https://github.com/gyzzako/wealthfolio-sync.git).
+API reference docs live alongside the code: full OKX V5 skill at
+`.agents/skills/okx-v5-api/` (generated, ~19 MB, do not edit by hand), focused OKX
+endpoint docs at `docs/api/okx/`, Coinbase Exchange API index at
+`docs/api/coinbase/exchange-api-ref.txt` (the CDP/payments index is not used).
+
 ## Requirements
 
 - Go 1.20+
@@ -96,7 +104,8 @@ go test ./...
 go build ./...
 ```
 
-All tests are mocked/offline — no network, no real API keys.
+All tests are mocked/offline — no network, no real API keys, and no real
+transaction data: fixtures are invented synthetic data.
 
 ## Security
 
@@ -106,6 +115,8 @@ All tests are mocked/offline — no network, no real API keys.
   gitignored; so are the SQLite database, Trade Republic imports, and export
   CSVs.
 - External calls use HTTPS.
+- Only synthetic (invented) data appears in tests and fixtures. Real data
+  (database, imports, exports, archives) is gitignored and never committed.
 - Wealthfolio needs only read/import access.
 
 ## Known limitations
