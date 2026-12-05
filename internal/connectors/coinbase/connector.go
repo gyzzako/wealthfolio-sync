@@ -53,6 +53,11 @@ const (
 	OverlapWindow = 5 * time.Minute
 
 	maxPages = 50
+
+	// paginationCapMsg is logged when a leg exhausts maxPages: the leg stops
+	// mid-history while the sync state still advances past the unfetched
+	// records, so truncation must be visible.
+	paginationCapMsg = "pagination cap reached — results may be incomplete"
 )
 
 type CoinbaseConnector struct {
@@ -373,6 +378,7 @@ func (c *CoinbaseConnector) syncLedger(ctx context.Context, creds *credentials, 
 		current.Set("after", oldest.ID)
 	}
 
+	slog.Warn(paginationCapMsg, "source", "coinbase", "leg", "ledger", "max_pages", maxPages)
 	return stats, maxTS, nil
 }
 
@@ -596,6 +602,7 @@ func (c *CoinbaseConnector) syncTransfers(ctx context.Context, creds *credential
 		current.Set("after", formatDate(oldest.CreatedAt))
 	}
 
+	slog.Warn(paginationCapMsg, "source", "coinbase", "leg", "transfers", "max_pages", maxPages)
 	return stats, maxTS, nil
 }
 

@@ -7,11 +7,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -597,5 +599,98 @@ func TestTransfersStuckCursorFailsLoudly(t *testing.T) {
 	// A failed leg must not write sync state.
 	if st, err := database.GetSyncState(db, "coinbase"); err == nil {
 		t.Errorf("sync state must not be written after a failed leg, got %+v", st)
+	}
+}
+
+// capWarnHandler records the "leg" attribute of every warning whose message
+// mentions the pagination cap.
+type capWarnHandler struct {
+	mu   sync.Mutex
+	legs map[string]bool
+}
+
+func (h *capWarnHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *capWarnHandler) Handle(_ context.Context, r slog.Record) error {
+	if r.Level == slog.LevelWarn && strings.Contains(r.Message, "pagination cap") {
+		r.Attrs(func(a slog.Attr) bool {
+			if a.Key == "leg" {
+				h.mu.Lock()
+				if h.legs == nil {
+					h.legs = map[string]bool{}
+				}
+				h.legs[a.Value.String()] = true
+				h.mu.Unlock()
+			}
+			return true
+		})
+	}
+	return nil
+}
+
+func (h *capWarnHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *capWarnHandler) WithGroup(string) slog.Handler      { return h }
+
+func captureCapWarns(t *testing.T) *capWarnHandler {
+	t.Helper()
+	h := &capWarnHandler{}
+	old := slog.Default()
+	slog.SetDefault(slog.New(h))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	return h
+}
+
+func TestPaginationCapWarnsPerLeg(t *testing.T) {
+	// Regression: exhausting maxPages silently truncated a leg while the sync
+	// state advanced past the unfetched records. Every leg must warn.
+	setTestEnv(t)
+	h := captureCapWarns(t)
+
+	now := time.Date(2026, 1, 2, 4, 0, 0, 0, time.UTC)
+	accounts := []map[string]interface{}{
+		{"id": "acc-1", "currency": "USD", "balance": "0", "available": "0", "profile_id": "p-1", "trading_enabled": true},
+	}
+
+	var transferPage int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/accounts":
+			j, _ := json.Marshal(accounts)
+			w.Write(j)
+		case "/accounts/acc-1/ledger":
+			// Same full page every time: the ledger leg spins to the cap.
+			j, _ := json.Marshal(makeLedgerEntries(100, "cap-le-"))
+			w.Write(j)
+		case "/accounts/acc-1/transfers":
+			// Advancing pages (unique IDs per page) so the stuck-cursor
+			// detector stays quiet; the leg still exhausts the cap.
+			n := atomic.AddInt32(&transferPage, 1)
+			createdAt := now.Add(-time.Minute).Add(-time.Duration(n) * time.Hour).UTC().Format(time.RFC3339)
+			j, _ := json.Marshal(makeTransferEntries(100, fmt.Sprintf("cap-tr-%d-", n), createdAt))
+			w.Write(j)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	c := newFastConnector(openTestDB(t), server.URL)
+	c.now = func() time.Time { return now }
+
+	res, err := c.Sync(context.Background(), connectors.SyncState{Source: "coinbase"})
+	if err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	if res.Errors != 0 {
+		t.Errorf("Sync errors = %d, want 0 (fixtures must be valid)", res.Errors)
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, leg := range []string{"ledger", "transfers"} {
+		if !h.legs[leg] {
+			t.Errorf("expected a pagination-cap warning for leg %q", leg)
+		}
 	}
 }

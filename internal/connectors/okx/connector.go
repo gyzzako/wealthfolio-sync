@@ -60,6 +60,11 @@ const (
 	fillsMaxWindow = 90 * 24 * time.Hour
 	billsMaxWindow = 7 * 24 * time.Hour
 	windowMargin   = time.Hour
+
+	// paginationCapMsg is logged when a leg exhausts maxPages: the leg stops
+	// mid-history while the sync state still advances past the unfetched
+	// records, so truncation must be visible.
+	paginationCapMsg = "pagination cap reached — results may be incomplete"
 )
 
 type OkxConnector struct {
@@ -412,6 +417,7 @@ func (c *OkxConnector) syncFills(ctx context.Context, creds *credentials, begin 
 		current.Set("after", oldest.BillId)
 	}
 
+	slog.Warn(paginationCapMsg, "source", "okx", "leg", "fills", "max_pages", maxPages)
 	return stats, maxTS, nil
 }
 
@@ -567,6 +573,7 @@ func (c *OkxConnector) syncDeposits(ctx context.Context, creds *credentials, beg
 		current.Set("after", oldest.Ts)
 	}
 
+	slog.Warn(paginationCapMsg, "source", "okx", "leg", "deposits", "max_pages", maxPages)
 	return stats, maxTS, nil
 }
 
@@ -671,6 +678,7 @@ func (c *OkxConnector) syncWithdrawals(ctx context.Context, creds *credentials, 
 		current.Set("after", oldest.Ts)
 	}
 
+	slog.Warn(paginationCapMsg, "source", "okx", "leg", "withdrawals", "max_pages", maxPages)
 	return stats, maxTS, nil
 }
 
@@ -794,6 +802,7 @@ func (c *OkxConnector) syncBills(ctx context.Context, creds *credentials, begin 
 		current.Set("after", oldest.BillId)
 	}
 
+	slog.Warn(paginationCapMsg, "source", "okx", "leg", "bills", "max_pages", maxPages)
 	return stats, maxTS, nil
 }
 
