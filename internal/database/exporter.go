@@ -7,7 +7,7 @@ import (
 
 	"github.com/shopspring/decimal"
 
-	"github.com/example/wealthfolio-sync/internal/models"
+	"github.com/gyzzako/wealthfolio-sync/internal/models"
 )
 
 // SkippedTransaction records a transaction excluded from an export batch

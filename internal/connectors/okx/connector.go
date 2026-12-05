@@ -30,10 +30,10 @@ import (
 
 	"github.com/shopspring/decimal"
 
-	"github.com/example/wealthfolio-sync/internal/connectors"
-	"github.com/example/wealthfolio-sync/internal/connectors/httpx"
-	"github.com/example/wealthfolio-sync/internal/database"
-	"github.com/example/wealthfolio-sync/internal/models"
+	"github.com/gyzzako/wealthfolio-sync/internal/connectors"
+	"github.com/gyzzako/wealthfolio-sync/internal/connectors/httpx"
+	"github.com/gyzzako/wealthfolio-sync/internal/database"
+	"github.com/gyzzako/wealthfolio-sync/internal/models"
 )
 
 const (

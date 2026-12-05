@@ -14,7 +14,7 @@ import (
 
 	"github.com/shopspring/decimal"
 
-	"github.com/example/wealthfolio-sync/internal/models"
+	"github.com/gyzzako/wealthfolio-sync/internal/models"
 )
 
 // archiveCSVFixture is a minimal two-trade + one-non-trade archive CSV.

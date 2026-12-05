@@ -1,7 +1,7 @@
 package database
 
 import (
-	"github.com/example/wealthfolio-sync/internal/models"
+	"github.com/gyzzako/wealthfolio-sync/internal/models"
 	"github.com/shopspring/decimal"
 	"testing"
 	"time"

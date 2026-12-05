@@ -11,9 +11,9 @@ import (
 
 	"github.com/robfig/cron/v3"
 
-	"github.com/example/wealthfolio-sync/internal/config"
-	"github.com/example/wealthfolio-sync/internal/connectors"
-	"github.com/example/wealthfolio-sync/internal/database"
+	"github.com/gyzzako/wealthfolio-sync/internal/config"
+	"github.com/gyzzako/wealthfolio-sync/internal/connectors"
+	"github.com/gyzzako/wealthfolio-sync/internal/database"
 )
 
 // Exporter is the interface the scheduler needs from a wealthfolio exporter.

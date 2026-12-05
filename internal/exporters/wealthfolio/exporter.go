@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/example/wealthfolio-sync/internal/config"
-	"github.com/example/wealthfolio-sync/internal/database"
-	"github.com/example/wealthfolio-sync/internal/models"
+	"github.com/gyzzako/wealthfolio-sync/internal/config"
+	"github.com/gyzzako/wealthfolio-sync/internal/database"
+	"github.com/gyzzako/wealthfolio-sync/internal/models"
 )
 
 // Exporter writes normalized transactions to CSV files in the configured

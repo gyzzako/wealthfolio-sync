@@ -20,12 +20,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/example/wealthfolio-sync/internal/config"
-	"github.com/example/wealthfolio-sync/internal/connectors"
-	"github.com/example/wealthfolio-sync/internal/connectors/okx"
-	"github.com/example/wealthfolio-sync/internal/connectors/traderepublic"
-	"github.com/example/wealthfolio-sync/internal/database"
-	wealthfolioExporter "github.com/example/wealthfolio-sync/internal/exporters/wealthfolio"
+	"github.com/gyzzako/wealthfolio-sync/internal/config"
+	"github.com/gyzzako/wealthfolio-sync/internal/connectors"
+	"github.com/gyzzako/wealthfolio-sync/internal/connectors/okx"
+	"github.com/gyzzako/wealthfolio-sync/internal/connectors/traderepublic"
+	"github.com/gyzzako/wealthfolio-sync/internal/database"
+	wealthfolioExporter "github.com/gyzzako/wealthfolio-sync/internal/exporters/wealthfolio"
 )
 
 const (
