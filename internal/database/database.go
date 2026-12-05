@@ -158,7 +158,12 @@ func Migrate(db *DB) error {
 		return err
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	// Versioned once-only migrations run after the idempotent baseline
+	// (see migrations.go); each records itself in schema_migrations.
+	return applyMigrationSteps(ctx, db)
 }
 
 // migrateLegacySchema renames/adds columns for databases created by older
