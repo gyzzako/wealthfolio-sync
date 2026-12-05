@@ -427,3 +427,20 @@ func TestSyncWindowDefaultsLookbackWhenZero(t *testing.T) {
 		t.Fatalf("syncWindow with zero lookback = %d, want default %d", got, want)
 	}
 }
+
+func TestDefaultBaseURLIsOKXGlobal(t *testing.T) {
+	// Regression: the default must be the OKX Global REST API. Per the bundled
+	// OKX API reference (sites.json), openapi.okx.com is the paper-trading
+	// endpoint and eea.okx.com is the EEA site with separate credentials;
+	// global credentials fail auth against either.
+	if DefaultBaseURL != "https://www.okx.com" {
+		t.Fatalf("DefaultBaseURL = %q, want https://www.okx.com", DefaultBaseURL)
+	}
+	// And New() must wire itself to that default when OKX_BASE_URL is unset.
+	t.Setenv("OKX_BASE_URL", "")
+	setTestEnv(t)
+	c := New(openTestDB(t), 0, false)
+	if c.baseURL != DefaultBaseURL {
+		t.Fatalf("New() baseURL = %q, want the documented Global default %q", c.baseURL, DefaultBaseURL)
+	}
+}
