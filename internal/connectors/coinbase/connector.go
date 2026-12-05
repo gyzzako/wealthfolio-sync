@@ -401,6 +401,9 @@ func normalizeLedgerEntry(rec ledgerEntry, acc account) (models.Transaction, boo
 	}
 	ts := parseTime(rec.CreatedAt)
 	if ts <= 0 {
+		slog.Error("record without usable timestamp; rejected",
+			"source", "coinbase", "leg", "ledger", "field", "created_at",
+			"external_id", rec.ID, "value", rec.CreatedAt)
 		return models.Transaction{}, false
 	}
 
@@ -625,6 +628,9 @@ func normalizeTransfer(rec transferEntry, acc account) (models.Transaction, bool
 	}
 	ts := parseTime(rec.CreatedAt)
 	if ts <= 0 {
+		slog.Error("record without usable timestamp; rejected",
+			"source", "coinbase", "leg", "transfers", "field", "created_at",
+			"external_id", rec.ID, "value", rec.CreatedAt)
 		return models.Transaction{}, false
 	}
 
