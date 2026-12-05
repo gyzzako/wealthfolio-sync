@@ -7,12 +7,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -500,6 +502,146 @@ func TestSyncDoesNotClampFreshWindows(t *testing.T) {
 	for _, path := range []string{"/api/v5/trade/fills-history", "/api/v5/account/bills"} {
 		if got[path] != want {
 			t.Errorf("%s begin = %q, want unclamped %q", path, got[path], want)
+		}
+	}
+}
+
+// capWarnHandler records the "leg" attribute of every warning whose message
+// mentions the pagination cap.
+type capWarnHandler struct {
+	mu   sync.Mutex
+	legs map[string]bool
+}
+
+func (h *capWarnHandler) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *capWarnHandler) Handle(_ context.Context, r slog.Record) error {
+	if r.Level == slog.LevelWarn && strings.Contains(r.Message, "pagination cap") {
+		r.Attrs(func(a slog.Attr) bool {
+			if a.Key == "leg" {
+				h.mu.Lock()
+				if h.legs == nil {
+					h.legs = map[string]bool{}
+				}
+				h.legs[a.Value.String()] = true
+				h.mu.Unlock()
+			}
+			return true
+		})
+	}
+	return nil
+}
+
+func (h *capWarnHandler) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *capWarnHandler) WithGroup(string) slog.Handler      { return h }
+
+func captureCapWarns(t *testing.T) *capWarnHandler {
+	t.Helper()
+	h := &capWarnHandler{}
+	old := slog.Default()
+	slog.SetDefault(slog.New(h))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	return h
+}
+
+func makeDepositRecords(n int, prefix, ts string) []map[string]interface{} {
+	recs := make([]map[string]interface{}, 0, n)
+	for i := 0; i < n; i++ {
+		recs = append(recs, map[string]interface{}{
+			"depId": fmt.Sprintf("%s%d", prefix, i),
+			"ts":    ts,
+			"amt":   "1.5",
+			"ccy":   "USDT",
+			"state": "1",
+			"type":  "0",
+			"chain": "TRON",
+			"txId":  fmt.Sprintf("tx-%s%d", prefix, i),
+		})
+	}
+	return recs
+}
+
+func makeWithdrawalRecords(n int, prefix, ts string) []map[string]interface{} {
+	recs := make([]map[string]interface{}, 0, n)
+	for i := 0; i < n; i++ {
+		recs = append(recs, map[string]interface{}{
+			"wdId":   fmt.Sprintf("%s%d", prefix, i),
+			"ts":     ts,
+			"amt":    "2.5",
+			"ccy":    "USDT",
+			"fee":    "0.1",
+			"feeCcy": "USDT",
+			"state":  "1",
+			"type":   "0",
+			"chain":  "TRON",
+			"txId":   fmt.Sprintf("tx-%s%d", prefix, i),
+		})
+	}
+	return recs
+}
+
+func makeBillRecords(n int, prefix, ts string) []map[string]interface{} {
+	recs := make([]map[string]interface{}, 0, n)
+	for i := 0; i < n; i++ {
+		recs = append(recs, map[string]interface{}{
+			"billId":  fmt.Sprintf("%s%d", prefix, i),
+			"ts":      ts,
+			"sz":      "3.5",
+			"ccy":     "USDT",
+			"type":    "1",
+			"subType": "1",
+		})
+	}
+	return recs
+}
+
+func TestPaginationCapWarnsPerLeg(t *testing.T) {
+	// Regression: exhausting maxPages silently truncated a leg while the sync
+	// state advanced past the unfetched records. Every leg must warn.
+	setTestEnv(t)
+	h := captureCapWarns(t)
+
+	now := time.UnixMilli(1_700_000_000_000)
+	recent := strconv.FormatInt(now.Add(-time.Minute).UnixMilli(), 10)
+
+	// Every endpoint serves full pages of valid records whose timestamps stay
+	// inside the sync window, so all four legs run to the cap.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		var data interface{}
+		switch r.URL.Path {
+		case "/api/v5/trade/fills-history":
+			data = makeFills(100, "cap-", now.Add(-time.Minute).UnixMilli())
+		case "/api/v5/asset/deposit-history":
+			data = makeDepositRecords(100, "cap-dep-", recent)
+		case "/api/v5/asset/withdrawal-history":
+			data = makeWithdrawalRecords(100, "cap-wd-", recent)
+		case "/api/v5/account/bills":
+			data = makeBillRecords(100, "cap-bill-", recent)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		fmt.Fprint(w, envelope(t, data))
+	}))
+	defer server.Close()
+
+	c := newFastConnector(openTestDB(t), server.URL)
+	c.now = func() time.Time { return now }
+
+	res, err := c.Sync(context.Background(), connectors.SyncState{Source: "okx"})
+	if err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	if res.Errors != 0 {
+		t.Errorf("Sync errors = %d, want 0 (fixtures must be valid)", res.Errors)
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, leg := range []string{"fills", "deposits", "withdrawals", "bills"} {
+		if !h.legs[leg] {
+			t.Errorf("expected a pagination-cap warning for leg %q", leg)
 		}
 	}
 }
