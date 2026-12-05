@@ -645,3 +645,126 @@ func TestPaginationCapWarnsPerLeg(t *testing.T) {
 		}
 	}
 }
+
+// errLogCapture records the attributes of every error-level log record.
+type errLogCapture struct {
+	mu      sync.Mutex
+	records []map[string]string
+}
+
+func (h *errLogCapture) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *errLogCapture) Handle(_ context.Context, r slog.Record) error {
+	if r.Level != slog.LevelError {
+		return nil
+	}
+	rec := map[string]string{"message": r.Message}
+	r.Attrs(func(a slog.Attr) bool {
+		rec[a.Key] = a.Value.String()
+		return true
+	})
+	h.mu.Lock()
+	h.records = append(h.records, rec)
+	h.mu.Unlock()
+	return nil
+}
+
+func (h *errLogCapture) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *errLogCapture) WithGroup(string) slog.Handler      { return h }
+
+func captureErrLogs(t *testing.T) *errLogCapture {
+	t.Helper()
+	h := &errLogCapture{}
+	old := slog.Default()
+	slog.SetDefault(slog.New(h))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	return h
+}
+
+// findErrLog reports whether any captured error log carries all of attrs.
+func (h *errLogCapture) findErrLog(attrs map[string]string) bool {
+	for _, rec := range h.records {
+		match := true
+		for k, v := range attrs {
+			if rec[k] != v {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
+func TestNormalizeLogsInvalidDecimalFields(t *testing.T) {
+	// Corrupt optional decimal fields must not drop the transaction (sync
+	// state advances past it and dedup blocks repair), but they must be
+	// loud: zero value + one error log naming leg, field, external id, raw.
+	h := captureErrLogs(t)
+
+	fillTxn, ok := normalizeFill(fillRecord{
+		BillId: "b1", FillTime: "1700000000000", FillSz: "1", FillPx: "100",
+		Fee: "oops", SubType: "1",
+	})
+	if !ok || !fillTxn.Fee.IsZero() {
+		t.Fatalf("fill: corrupt fee must zero the fee, got ok=%v fee=%s", ok, fillTxn.Fee)
+	}
+
+	wdTxn, ok := normalizeWithdrawal(withdrawalRecord{
+		WdId: "w1", Ts: "1700000000000", Amt: "2", Ccy: "USDT", Fee: "bad",
+	})
+	if !ok || !wdTxn.Fee.IsZero() {
+		t.Fatalf("withdrawal: corrupt fee must zero the fee, got ok=%v fee=%s", ok, wdTxn.Fee)
+	}
+
+	billTxn, ok := normalizeBill(billRecord{
+		BillId: "bi1", Ts: "1700000000000", Ccy: "USDT", Type: "0",
+		Sz: "garbage", Fee: "alsonot",
+	})
+	if !ok || !billTxn.Quantity.IsZero() || !billTxn.Fee.IsZero() {
+		t.Fatalf("bill: corrupt sz/fee must zero both, got ok=%v sz=%s fee=%s", ok, billTxn.Quantity, billTxn.Fee)
+	}
+
+	want := []map[string]string{
+		{"leg": "fills", "field": "fee", "external_id": "b1", "value": "oops"},
+		{"leg": "withdrawals", "field": "fee", "external_id": "w1", "value": "bad"},
+		{"leg": "bills", "field": "sz", "external_id": "bi1", "value": "garbage"},
+		{"leg": "bills", "field": "fee", "external_id": "bi1", "value": "alsonot"},
+	}
+	if len(h.records) != len(want) {
+		t.Fatalf("expected %d error logs, got %d: %v", len(want), len(h.records), h.records)
+	}
+	for _, attrs := range want {
+		if !h.findErrLog(attrs) {
+			t.Errorf("expected an error log with %v; got %v", attrs, h.records)
+		}
+	}
+}
+
+func TestNormalizeDecimalFieldsStaySilentWhenValidOrEmpty(t *testing.T) {
+	h := captureErrLogs(t)
+
+	// Empty optional fields are legitimate zeros — no log.
+	empty, ok := normalizeFill(fillRecord{
+		BillId: "b1", FillTime: "1700000000000", FillSz: "1", FillPx: "100",
+		SubType: "1",
+	})
+	if !ok || !empty.Fee.IsZero() {
+		t.Fatalf("empty fee must be a legitimate zero, got ok=%v fee=%s", ok, empty.Fee)
+	}
+
+	// Valid fees still parse.
+	valid, ok := normalizeFill(fillRecord{
+		BillId: "b2", FillTime: "1700000000000", FillSz: "1", FillPx: "100",
+		Fee: "0.25", SubType: "1",
+	})
+	if !ok || valid.Fee.String() != "0.25" {
+		t.Fatalf("valid fee must parse, got ok=%v fee=%s", ok, valid.Fee)
+	}
+
+	if len(h.records) != 0 {
+		t.Errorf("expected no error logs, got %v", h.records)
+	}
+}

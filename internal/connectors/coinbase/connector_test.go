@@ -694,3 +694,101 @@ func TestPaginationCapWarnsPerLeg(t *testing.T) {
 		}
 	}
 }
+
+// errLogCapture records the attributes of every error-level log record.
+type errLogCapture struct {
+	mu      sync.Mutex
+	records []map[string]string
+}
+
+func (h *errLogCapture) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h *errLogCapture) Handle(_ context.Context, r slog.Record) error {
+	if r.Level != slog.LevelError {
+		return nil
+	}
+	rec := map[string]string{"message": r.Message}
+	r.Attrs(func(a slog.Attr) bool {
+		rec[a.Key] = a.Value.String()
+		return true
+	})
+	h.mu.Lock()
+	h.records = append(h.records, rec)
+	h.mu.Unlock()
+	return nil
+}
+
+func (h *errLogCapture) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h *errLogCapture) WithGroup(string) slog.Handler      { return h }
+
+func captureErrLogs(t *testing.T) *errLogCapture {
+	t.Helper()
+	h := &errLogCapture{}
+	old := slog.Default()
+	slog.SetDefault(slog.New(h))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	return h
+}
+
+func TestNormalizeLedgerLogsInvalidMatchDetails(t *testing.T) {
+	// Corrupt match details must be loud: size falls back to the entry
+	// amount (existing behavior), price stays zero, and each bad field is
+	// logged with leg, field, external id, and the raw value.
+	h := captureErrLogs(t)
+
+	txn, ok := normalizeLedgerEntry(ledgerEntry{
+		ID:        "l1",
+		CreatedAt: "2023-11-12T00:00:00Z",
+		Amount:    "-0.5",
+		Type:      "match",
+		Details: map[string]string{
+			"product_id": "BTC-USD",
+			"side":       "buy",
+			"size":       "oops",
+			"price":      "worse",
+		},
+	}, account{ID: "acc1", Currency: "USD"})
+	if !ok {
+		t.Fatal("match entry must normalize")
+	}
+	if txn.Quantity.String() != "0.5" {
+		t.Errorf("corrupt size must fall back to abs(amount), got %s", txn.Quantity)
+	}
+	if !txn.Price.IsZero() {
+		t.Errorf("corrupt price must stay zero, got %s", txn.Price)
+	}
+	foundSize, foundPrice := false, false
+	for _, rec := range h.records {
+		if rec["leg"] == "ledger" && rec["external_id"] == "l1" {
+			if rec["field"] == "size" && rec["value"] == "oops" {
+				foundSize = true
+			}
+			if rec["field"] == "price" && rec["value"] == "worse" {
+				foundPrice = true
+			}
+		}
+	}
+	if !foundSize {
+		t.Errorf("expected an error log for corrupt size; got %v", h.records)
+	}
+	if !foundPrice {
+		t.Errorf("expected an error log for corrupt price; got %v", h.records)
+	}
+}
+
+func TestNormalizeLedgerMatchDetailsSilentWhenValid(t *testing.T) {
+	h := captureErrLogs(t)
+	txn, ok := normalizeLedgerEntry(ledgerEntry{
+		ID: "l2", CreatedAt: "2023-11-12T00:00:00Z", Amount: "-0.5", Type: "match",
+		Details: map[string]string{"product_id": "BTC-USD", "side": "buy", "size": "0.25", "price": "40000"},
+	}, account{ID: "acc1", Currency: "USD"})
+	if !ok {
+		t.Fatal("match entry must normalize")
+	}
+	if txn.Quantity.String() != "0.25" || txn.Price.String() != "40000" {
+		t.Errorf("valid details must parse, got qty=%s price=%s", txn.Quantity, txn.Price)
+	}
+	if len(h.records) != 0 {
+		t.Errorf("expected no error logs, got %v", h.records)
+	}
+}
