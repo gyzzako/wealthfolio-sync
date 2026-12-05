@@ -59,7 +59,7 @@ Pipeline: **Source → Normalize → Persist → Deduplicate → Export**.
 
 ## Conventions
 
-- Go 1.20+; `log/slog` for logging; `context.Context` threaded through I/O;
+- Go 1.21+; `log/slog` for logging; `context.Context` threaded through I/O;
   `shopspring/decimal` for money; `database/sql` with explicit migrations (no ORM).
 - **Never log credentials or secrets** (`OKX_API_KEY/SECRET/PASSPHRASE`,
   `COINBASE_API_KEY/SECRET/PASSPHRASE`, `WEALTHFOLIO_API_TOKEN`). `.env` is
