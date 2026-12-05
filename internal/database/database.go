@@ -136,6 +136,23 @@ func Migrate(db *DB) error {
 		return fmt.Errorf("migration failed: %w", err)
 	}
 
+	// Hot-path indexes. The exporter's every-cycle query and /status's
+	// exported count filter on transactions.exported_at; /status's
+	// latest-run-per-source subquery seeks sync_runs(source, id) —
+	// sync_runs grows one row per cycle per source, so the MAX(id)
+	// lookup must not degrade into a full scan. Idempotent: Migrate runs
+	// on every startup.
+	indexes := []string{
+		`CREATE INDEX IF NOT EXISTS idx_transactions_exported_at ON transactions(exported_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_sync_runs_source_id ON sync_runs(source, id)`,
+	}
+	for _, stmt := range indexes {
+		if _, err := tx.ExecContext(ctx, stmt); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("migration failed: %w", err)
+		}
+	}
+
 	if err := migrateLegacySchema(ctx, tx); err != nil {
 		tx.Rollback()
 		return err
