@@ -65,10 +65,13 @@ func GetStatus(db *DB) (*Status, error) {
 	}
 	rows.Close()
 
-	// Latest sync run per source.
+	// Latest sync run per source. The outer alias is load-bearing: without
+	// it, SQLite binds sync_runs.source inside the subquery to the
+	// subquery's own table, making the subquery uncorrelated and collapsing
+	// the result to a single source.
 	rows2, err := db.Query(`SELECT source, status, new_count, duplicates, errors, started_at, COALESCE(finished_at, 0), COALESCE(error, '')
-		FROM sync_runs
-		WHERE id = (SELECT MAX(id) FROM sync_runs WHERE source = sync_runs.source)
+		FROM sync_runs o
+		WHERE o.id = (SELECT MAX(id) FROM sync_runs WHERE source = o.source)
 		ORDER BY source`)
 	if err != nil {
 		return nil, fmt.Errorf("query sync runs: %w", err)

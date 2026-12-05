@@ -865,10 +865,16 @@ Expose:
 GET  /health
 GET  /ready
 GET  /status
+GET  /metrics
 POST /sync
 ```
 
 `POST /sync` triggers a manual synchronization.
+
+`GET /metrics` exposes the service's gauges in the Prometheus text exposition
+format (`text/plain; version=0.0.4`): per-source sync state, last-run
+duration/success, and transaction, export and import-file counts — the same
+data `/status` exposes, without secrets.
 
 `/status` should expose:
 
