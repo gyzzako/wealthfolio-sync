@@ -748,3 +748,119 @@ func TestArchiveRowsExposeBalChg(t *testing.T) {
 		t.Errorf("balChg mis-mapped: %q", rows[0].BalChg)
 	}
 }
+
+func TestParseDecimalStrict(t *testing.T) {
+	// Empty is a legitimate zero; invalid input must be an error so callers
+	// can reject the row instead of silently writing zero.
+	if d, err := parseDecimal(""); err != nil || !d.IsZero() {
+		t.Errorf("empty: got (%s, %v), want (0, nil)", d, err)
+	}
+	if d, err := parseDecimal("  1.5  "); err != nil || !d.Equal(decimal.RequireFromString("1.5")) {
+		t.Errorf("trimmed: got (%s, %v), want (1.5, nil)", d, err)
+	}
+	if _, err := parseDecimal("not-a-number"); err == nil {
+		t.Error("expected an error for invalid input")
+	}
+}
+
+func TestRowTransactionRejectsCorruptNonTrade(t *testing.T) {
+	// Non-trade rows with corrupt decimals are rejected, not zeroed.
+	base := archiveRow{BillID: "bill-n1", SubType: "8", FillTime: "1753778000000", Ccy: "EUR"}
+
+	corrupt := base
+	corrupt.Sz = "abc"
+	if _, ok := rowTransaction(corrupt); ok {
+		t.Error("expected corrupt sz to reject a non-trade row")
+	}
+
+	corruptFee := base
+	corruptFee.Sz = "1"
+	corruptFee.Fee = "xyz"
+	if _, ok := rowTransaction(corruptFee); ok {
+		t.Error("expected corrupt fee to reject a non-trade row")
+	}
+
+	// Empty fields are legitimate zeros and stay accepted.
+	empty := base
+	empty.Sz = ""
+	empty.Fee = ""
+	txn, ok := rowTransaction(empty)
+	if !ok {
+		t.Fatal("expected empty fields to be accepted as zeros")
+	}
+	if !txn.Quantity.IsZero() || !txn.Amount.IsZero() || !txn.Fee.IsZero() {
+		t.Errorf("expected zero quantity/amount/fee, got %s/%s/%s", txn.Quantity, txn.Amount, txn.Fee)
+	}
+}
+
+func TestRowTransactionRejectsCorruptTradeFee(t *testing.T) {
+	// The trade path is strict about quantity/price already; a corrupt fee
+	// must reject the row too instead of silently zeroing the fee.
+	row := archiveRow{BillID: "bill-t1", SubType: "1", FillTime: "1753776000000", Sz: "0.5", Px: "100", Fee: "abc", InstId: "BTC-USDT"}
+	if _, ok := rowTransaction(row); ok {
+		t.Error("expected corrupt trade fee to reject the row")
+	}
+	row.Fee = ""
+	if _, ok := rowTransaction(row); !ok {
+		t.Error("expected empty trade fee to be accepted as zero")
+	}
+}
+
+func TestMergeConversionLegsRejectsCorruptFee(t *testing.T) {
+	legs := []archiveRow{
+		{SubType: "320", Ccy: "SOL", Sz: "10", Px: "90", BalChg: "10", InstId: "SOL-EUR-CONVERT", TradeID: "t1", Ts: "1750000001000", FillTime: "1750000001000"},
+		{SubType: "321", Ccy: "EUR", Sz: "900", Px: "90", BalChg: "-900", InstId: "SOL-EUR-CONVERT", TradeID: "t1", Ts: "1750000001000", FillTime: "1750000001000", Fee: "abc"},
+	}
+	if _, ok := mergeConversionLegs(legs); ok {
+		t.Error("expected corrupt quote-leg fee to reject the merge")
+	}
+	// The fee comes from the quote leg; an unparseable asset-leg fee is
+	// irrelevant, and an empty quote-leg fee merges as zero.
+	legs[0].Fee = "abc"
+	legs[1].Fee = ""
+	if _, ok := mergeConversionLegs(legs); !ok {
+		t.Error("expected empty quote-leg fee to merge as zero")
+	}
+}
+
+func TestImportQuarterCountsCorruptRowsAsSkipped(t *testing.T) {
+	setTestEnv(t)
+
+	// A corrupt non-trade row must be counted as skipped, not inserted with
+	// silently zeroed values.
+	csvBody := "billId,subType,fillTime,ts,sz,px,fee,ccy,instId,execType,tradeId,instType\n" +
+		"bill-c1,1,1753776000000,,0.5,62500,12.5,USDT,BTC-USDT,T,,SPOT\n" +
+		"bill-c2,8,1753778000000,,abc,0,0,EUR,,B,,SPOT\n" +
+		"bill-c3,8,1753779000000,,1,0,0,EUR,,B,,SPOT\n"
+	server := archiveServer(t, "/archive/2026-Q3.csv", csvBody)
+	defer server.Close()
+
+	db := openTestDB(t)
+	conn := newFastConnector(db, server.URL)
+	conn.now = func() time.Time { return time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC) }
+
+	res, err := conn.ImportQuarter(context.Background(), "2026", "Q3", ImportOptions{IncludeOthers: true})
+	if err != nil {
+		t.Fatalf("ImportQuarter: %v", err)
+	}
+	if res.Rows != 3 || res.TradeRows != 1 || res.NonTradeRows != 2 {
+		t.Errorf("row counts: rows=%d trades=%d nonTrades=%d, want 3/1/2", res.Rows, res.TradeRows, res.NonTradeRows)
+	}
+	if res.Inserted != 2 {
+		t.Errorf("expected 2 inserted (clean trade + clean non-trade), got %d", res.Inserted)
+	}
+	if res.Skipped != 1 {
+		t.Errorf("expected 1 skipped (corrupt non-trade), got %d", res.Skipped)
+	}
+	if res.Failed != 0 {
+		t.Errorf("expected 0 failed, got %d", res.Failed)
+	}
+
+	var corruptCount int
+	if err := db.QueryRow("SELECT COUNT(*) FROM transactions WHERE external_id='bill-c2'").Scan(&corruptCount); err != nil {
+		t.Fatalf("count corrupt: %v", err)
+	}
+	if corruptCount != 0 {
+		t.Error("corrupt row must not be inserted")
+	}
+}

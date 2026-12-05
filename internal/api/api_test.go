@@ -119,7 +119,7 @@ func TestStatusEndpointReturnsServiceHealth(t *testing.T) {
 			t.Fatalf("expected insert for %s", id)
 		}
 	}
-	txns, err := database.GetUnexportedTransactions(db)
+	txns, _, err := database.GetUnexportedTransactions(db)
 	if err != nil {
 		t.Fatalf("get unexported: %v", err)
 	}

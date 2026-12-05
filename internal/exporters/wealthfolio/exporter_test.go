@@ -866,3 +866,100 @@ func TestExporterFailureIsolationPerSource(t *testing.T) {
 		t.Fatalf("expected okx attempts to stay 1, got %d", okxAttempts)
 	}
 }
+
+func TestExportSkipsCorruptTransactions(t *testing.T) {
+	// A row whose stored decimal field is unparseable must be surfaced —
+	// logged, FAILED in the exports table, summarized in the returned error —
+	// and never silently exported as zero. Clean rows still export.
+	db, err := database.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+	if err := database.Migrate(db); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	qty := decimal.RequireFromString("1.5")
+	price := decimal.RequireFromString("30000")
+	amount := decimal.RequireFromString("45000")
+	fee := decimal.RequireFromString("2.5")
+	mk := func(externalID string) int64 {
+		t.Helper()
+		if _, err := database.InsertTransaction(db, models.Transaction{
+			Source: "okx", Account: "account1", ExternalID: externalID, Type: models.TxTypeBuy,
+			Asset: "BTC", Quantity: qty, QuoteCurrency: "USD", Price: price, Amount: amount,
+			Fee: fee, FeeCurrency: "USD", Timestamp: 1753776000000, CreatedAt: 1753776000000, UpdatedAt: 1753776000000,
+		}); err != nil {
+			t.Fatalf("insert %s: %v", externalID, err)
+		}
+		var id int64
+		if err := db.QueryRow("SELECT id FROM transactions WHERE external_id=?", externalID).Scan(&id); err != nil {
+			t.Fatalf("scan id: %v", err)
+		}
+		return id
+	}
+	cleanID := mk("clean-txn")
+	corruptID := mk("corrupt-txn")
+	if _, err := db.Exec("UPDATE transactions SET amount='not-a-number' WHERE id=?", corruptID); err != nil {
+		t.Fatalf("corrupt: %v", err)
+	}
+
+	dir := t.TempDir()
+	cfg := &config.Config{WealthfolioExportDir: dir}
+	exporter := New(db, cfg)
+
+	err = exporter.Export(context.Background())
+	if err == nil {
+		t.Fatal("expected the skip summary to be returned as an error")
+	}
+	if !strings.Contains(err.Error(), "skipped") {
+		t.Errorf("error should mention skipped transactions: %v", err)
+	}
+
+	// The clean transaction still exports; the corrupt one does not.
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read dir: %v", err)
+	}
+	if len(files) != 1 {
+		t.Fatalf("expected 1 file, got %d", len(files))
+	}
+	data, err := os.ReadFile(filepath.Join(dir, files[0].Name()))
+	if err != nil {
+		t.Fatalf("read file: %v", err)
+	}
+	if !strings.Contains(string(data), "clean-txn") {
+		t.Error("CSV must contain the clean transaction")
+	}
+	if strings.Contains(string(data), "corrupt-txn") {
+		t.Error("CSV must not contain the corrupt transaction")
+	}
+
+	// Clean row: marked exported. Corrupt row: FAILED with the field named,
+	// exported_at untouched so it is retried after manual repair.
+	var cleanExportedAt int64
+	if err := db.QueryRow("SELECT exported_at FROM transactions WHERE id=?", cleanID).Scan(&cleanExportedAt); err != nil {
+		t.Fatalf("scan clean exported_at: %v", err)
+	}
+	if cleanExportedAt == 0 {
+		t.Error("clean transaction must be marked exported")
+	}
+	var corruptExportedAt int64
+	if err := db.QueryRow("SELECT COALESCE(exported_at, 0) FROM transactions WHERE id=?", corruptID).Scan(&corruptExportedAt); err != nil {
+		t.Fatalf("scan corrupt exported_at: %v", err)
+	}
+	if corruptExportedAt != 0 {
+		t.Error("corrupt transaction must stay unexported")
+	}
+	var status, exportErr string
+	if err := db.QueryRow("SELECT status, COALESCE(error, '') FROM exports WHERE transaction_id=?", corruptID).Scan(&status, &exportErr); err != nil {
+		t.Fatalf("scan exports row: %v", err)
+	}
+	if status != database.ExportStatusFailed {
+		t.Errorf("expected FAILED export row, got %q", status)
+	}
+	if !strings.Contains(exportErr, "amount") {
+		t.Errorf("export row error should name the field: %q", exportErr)
+	}
+}
