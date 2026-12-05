@@ -963,3 +963,162 @@ func TestExportSkipsCorruptTransactions(t *testing.T) {
 		t.Errorf("export row error should name the field: %q", exportErr)
 	}
 }
+
+func TestExportRespectsPreCancelledContext(t *testing.T) {
+	// A cancelled context must stop Export before any work: no CSV, no
+	// export rows, transactions untouched.
+	db, err := database.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+	if err := database.Migrate(db); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if _, err := database.InsertTransaction(db, models.Transaction{
+		Source: "okx", Account: "account1", ExternalID: "txn-1", Type: models.TxTypeBuy,
+		Asset: "BTC", Quantity: decimal.RequireFromString("1"), QuoteCurrency: "USD",
+		Price: decimal.RequireFromString("100"), Amount: decimal.RequireFromString("100"),
+		FeeCurrency: "USD", Timestamp: 1753776000000,
+	}); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+
+	dir := t.TempDir()
+	cfg := &config.Config{WealthfolioExportDir: dir}
+	exporter := New(db, cfg)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := exporter.Export(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read dir: %v", err)
+	}
+	if len(files) != 0 {
+		t.Errorf("expected no files, got %d", len(files))
+	}
+	var count int
+	if err := db.QueryRow("SELECT COUNT(*) FROM exports").Scan(&count); err != nil {
+		t.Fatalf("count exports: %v", err)
+	}
+	if count != 0 {
+		t.Error("expected no export rows")
+	}
+	var exportedAt int64
+	if err := db.QueryRow("SELECT COALESCE(exported_at, 0) FROM transactions").Scan(&exportedAt); err != nil {
+		t.Fatalf("scan exported_at: %v", err)
+	}
+	if exportedAt != 0 {
+		t.Error("transaction must stay unexported")
+	}
+}
+
+func TestExportStopsBetweenSourcesOnCancel(t *testing.T) {
+	// Three sources; the context is cancelled while the second source's CSV
+	// is being written. The first source must be fully exported, the second
+	// must leave no file and mark its rows FAILED, and the third must not be
+	// touched at all (the between-sources check stops the loop).
+	db, err := database.Open(":memory:")
+	if err != nil {
+		t.Fatalf("open db: %v", err)
+	}
+	defer db.Close()
+	if err := database.Migrate(db); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+
+	mk := func(source, externalID string) int64 {
+		t.Helper()
+		if _, err := database.InsertTransaction(db, models.Transaction{
+			Source: source, Account: "account1", ExternalID: externalID, Type: models.TxTypeBuy,
+			Asset: "BTC", Quantity: decimal.RequireFromString("1"), QuoteCurrency: "USD",
+			Price: decimal.RequireFromString("100"), Amount: decimal.RequireFromString("100"),
+			FeeCurrency: "USD", Timestamp: 1753776000000,
+		}); err != nil {
+			t.Fatalf("insert %s: %v", externalID, err)
+		}
+		var id int64
+		if err := db.QueryRow("SELECT id FROM transactions WHERE external_id=?", externalID).Scan(&id); err != nil {
+			t.Fatalf("scan id: %v", err)
+		}
+		return id
+	}
+	alphaID := mk("alpha", "alpha-txn")
+	betaID := mk("beta", "beta-txn")
+	gammaID := mk("gamma", "gamma-txn")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	oldCreate := createFile
+	t.Cleanup(func() { createFile = oldCreate })
+	createFile = func(path string) (*os.File, error) {
+		if strings.Contains(path, "beta") {
+			cancel() // cancel mid-write of the second source
+		}
+		return oldCreate(path)
+	}
+
+	dir := t.TempDir()
+	cfg := &config.Config{WealthfolioExportDir: dir}
+	exporter := New(db, cfg)
+
+	err = exporter.Export(ctx)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("read dir: %v", err)
+	}
+	hasFile := func(needle string) bool {
+		for _, f := range files {
+			if strings.Contains(f.Name(), needle) {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasFile("alpha") {
+		t.Error("alpha's CSV must exist")
+	}
+	if hasFile("beta") {
+		t.Error("beta's partial CSV must be removed")
+	}
+	if hasFile("gamma") {
+		t.Error("gamma must not be exported")
+	}
+
+	assertState := func(txnID int64, wantExported bool, wantStatus string) {
+		t.Helper()
+		var exportedAt int64
+		if err := db.QueryRow("SELECT COALESCE(exported_at, 0) FROM transactions WHERE id=?", txnID).Scan(&exportedAt); err != nil {
+			t.Fatalf("scan exported_at: %v", err)
+		}
+		if (exportedAt != 0) != wantExported {
+			t.Errorf("txn %d: exported_at=%d, want exported=%v", txnID, exportedAt, wantExported)
+		}
+		var status string
+		err := db.QueryRow("SELECT status FROM exports WHERE transaction_id=?", txnID).Scan(&status)
+		if wantStatus == "" {
+			if err == nil {
+				t.Errorf("txn %d: expected no export row, got %q", txnID, status)
+			}
+			return
+		}
+		if err != nil {
+			t.Fatalf("scan exports row for %d: %v", txnID, err)
+		}
+		if status != wantStatus {
+			t.Errorf("txn %d: export status %q, want %q", txnID, status, wantStatus)
+		}
+	}
+	assertState(alphaID, true, database.ExportStatusExported)
+	assertState(betaID, false, database.ExportStatusFailed)
+	assertState(gammaID, false, "") // between-sources check: never touched
+}

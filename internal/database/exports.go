@@ -100,11 +100,13 @@ func MarkExporting(db *DB, txnIDs []int64, now int64) error {
 
 // CompleteExport in ONE transaction flips the given rows to EXPORTED (with the
 // destination ID = CSV filename, exported_at) and sets transactions.exported_at.
-func CompleteExport(db *DB, txnIDs []int64, destinationID string, now int64) error {
+// The context bounds the transaction: a cancelled context aborts it before
+// anything is committed.
+func CompleteExport(ctx context.Context, db *DB, txnIDs []int64, destinationID string, now int64) error {
 	if len(txnIDs) == 0 {
 		return nil
 	}
-	tx, err := db.DB.BeginTx(context.Background(), nil)
+	tx, err := db.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}

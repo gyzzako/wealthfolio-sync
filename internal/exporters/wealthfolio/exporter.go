@@ -50,6 +50,10 @@ var activityTypeMap = map[models.TransactionType]string{
 }
 
 func (e *Exporter) Export(ctx context.Context) error {
+	// A cancelled context must not start any export work.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	now := time.Now().UnixMilli()
 
 	if err := database.ResetStaleExporting(e.db, database.DestinationWealthfolioCSV); err != nil {
@@ -88,7 +92,13 @@ func (e *Exporter) Export(ctx context.Context) error {
 
 	var errs []error
 	for _, source := range sources {
-		if err := e.exportSource(source, bySource[source], now); err != nil {
+		// Stop between sources on cancellation: remaining sources are not
+		// touched at all.
+		if err := ctx.Err(); err != nil {
+			errs = append(errs, err)
+			break
+		}
+		if err := e.exportSource(ctx, source, bySource[source], now); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -132,8 +142,10 @@ func (e *Exporter) recordSkipped(skipped []database.SkippedTransaction, now int6
 // exportSource exports one source's transactions: writes one CSV file named
 // wealthfolio_import_<source>_<unix>.csv, records per-transaction export rows,
 // and marks the transactions exported on success. Failures mark this source's
-// rows FAILED and are returned as an error; other sources are unaffected.
-func (e *Exporter) exportSource(source string, txns []models.Transaction, now int64) error {
+// rows FAILED and are returned as an error; other sources are unaffected. A
+// cancelled context aborts the write: the partial CSV is removed and the rows
+// are marked FAILED through the same failure path.
+func (e *Exporter) exportSource(ctx context.Context, source string, txns []models.Transaction, now int64) error {
 	txnIDs := make([]int64, 0, len(txns))
 	for _, t := range txns {
 		txnIDs = append(txnIDs, t.ID)
@@ -147,7 +159,7 @@ func (e *Exporter) exportSource(source string, txns []models.Transaction, now in
 		return fmt.Errorf("source %s: mark exporting: %w", source, err)
 	}
 
-	fileName, err := e.writeCSV(source, txns)
+	fileName, err := e.writeCSV(ctx, source, txns)
 	if err != nil {
 		if fileName != "" {
 			removePartialFile(filepath.Join(e.cfg.WealthfolioExportDir, fileName))
@@ -171,7 +183,7 @@ func (e *Exporter) exportSource(source string, txns []models.Transaction, now in
 		return fmt.Errorf("source %s: write wealthfolio csv: %s", source, reason)
 	}
 
-	if err := database.CompleteExport(e.db, txnIDs, fileName, now); err != nil {
+	if err := database.CompleteExport(ctx, e.db, txnIDs, fileName, now); err != nil {
 		if fileName != "" {
 			removePartialFile(filepath.Join(e.cfg.WealthfolioExportDir, fileName))
 		}
@@ -191,7 +203,7 @@ func removePartialFile(path string) {
 	}
 }
 
-func (e *Exporter) writeCSV(source string, txns []models.Transaction) (name string, err error) {
+func (e *Exporter) writeCSV(ctx context.Context, source string, txns []models.Transaction) (name string, err error) {
 	if e.cfg.WealthfolioExportDir == "" {
 		return "", fmt.Errorf("WealthfolioExportDir is not configured")
 	}
@@ -225,6 +237,9 @@ func (e *Exporter) writeCSV(source string, txns []models.Transaction) (name stri
 	}
 
 	for _, t := range txns {
+		if err := ctx.Err(); err != nil {
+			return name, err
+		}
 		activity, ok := activityTypeMap[t.Type]
 		if !ok {
 			activity = "OTHER"
