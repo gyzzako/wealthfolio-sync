@@ -91,6 +91,9 @@ real syncs.
 - `GET /ready` — database ping
 - `GET /status` — last sync per source (timestamp + error), latest sync run
   per source, transaction/export/import-file counts
+- `GET /metrics` — Prometheus text exposition of the status data: per-source
+  sync state, last-run duration/success, transaction/export/import-file
+  gauges (no auth, same reachability as `/status`)
 - `POST /sync` — triggers a background sync (202 Accepted; 409 if one is
   already in progress; 405 for non-POST). When `SYNC_API_TOKEN` is set, the
   request must carry `Authorization: Bearer <token>` (401 otherwise). Leave

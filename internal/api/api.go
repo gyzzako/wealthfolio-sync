@@ -18,7 +18,7 @@ type Syncer interface {
 }
 
 // NewRouter returns an http.Handler with the service's endpoints.
-// db may be nil (tests); status/ready handlers degrade to 503.
+// db may be nil (tests); status/ready/metrics handlers degrade to 503.
 // syncToken protects POST /sync: when non-empty, the request must carry an
 // Authorization: Bearer <token> header. Empty leaves /sync unauthenticated.
 func NewRouter(db *database.DB, syncer Syncer, syncToken string) http.Handler {
@@ -26,6 +26,7 @@ func NewRouter(db *database.DB, syncer Syncer, syncToken string) http.Handler {
 	r.HandleFunc("/health", healthHandler)
 	r.HandleFunc("/ready", readyHandler(db))
 	r.HandleFunc("/status", statusHandler(db))
+	r.HandleFunc("/metrics", metricsHandler(db))
 	r.HandleFunc("/sync", syncHandler(syncer, syncToken))
 	return r
 }
