@@ -522,3 +522,80 @@ func TestSyncWindowDefaultsLookbackWhenZero(t *testing.T) {
 		t.Fatalf("syncWindow with zero lookback = %v, want default %v", got, want)
 	}
 }
+
+func makeTransferEntries(n int, prefix, createdAt string) []map[string]interface{} {
+	entries := make([]map[string]interface{}, 0, n)
+	for i := 0; i < n; i++ {
+		entries = append(entries, map[string]interface{}{
+			"id":           fmt.Sprintf("%s%d", prefix, i),
+			"type":         "deposit",
+			"currency":     "USD",
+			"amount":       "25.0",
+			"created_at":   createdAt,
+			"completed_at": createdAt,
+			"details":      map[string]string{},
+		})
+	}
+	return entries
+}
+
+func TestTransfersStuckCursorFailsLoudly(t *testing.T) {
+	// Regression: the transfers `after` cursor is built from the oldest
+	// entry's creation date. When more transfers share that cursor value
+	// than fit in one page, every page repeats: the old code spun to
+	// maxPages and returned silently, losing the older records. The leg
+	// must fail loudly so the error surfaces in /status and the sync state
+	// does not advance.
+	setTestEnv(t)
+	db := openTestDB(t)
+
+	accounts := []map[string]interface{}{
+		{"id": "acc-1", "currency": "USD", "balance": "0", "available": "0", "profile_id": "p-1", "trading_enabled": true},
+	}
+	// 100 transfers on one creation date: the server always returns the same
+	// full page, so the oldest entry never changes across pages.
+	transfers := makeTransferEntries(100, "tr-stuck-", "2026-01-02T03:00:00Z")
+
+	var pageCalls int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/accounts":
+			j, _ := json.Marshal(accounts)
+			w.Write(j)
+		case "/accounts/acc-1/ledger":
+			w.Write([]byte(`[]`))
+		case "/accounts/acc-1/transfers":
+			atomic.AddInt32(&pageCalls, 1)
+			j, _ := json.Marshal(transfers)
+			w.Write(j)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	c := newFastConnector(db, server.URL)
+	c.now = func() time.Time { return time.Date(2026, 1, 2, 4, 0, 0, 0, time.UTC) }
+
+	res, err := c.Sync(context.Background(), connectors.SyncState{Source: "coinbase"})
+	if err == nil {
+		t.Fatal("expected a leg error when the transfers cursor cannot advance")
+	}
+	if !strings.Contains(err.Error(), "transfers(acc-1)") {
+		t.Errorf("expected error to name the failing leg, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "stuck") {
+		t.Errorf("expected error to mention the stuck cursor, got: %v", err)
+	}
+	if got := atomic.LoadInt32(&pageCalls); got != 2 {
+		t.Errorf("expected pagination to stop after the repeated page (2 calls), got %d", got)
+	}
+	if res.NewCount != 100 {
+		t.Errorf("expected the first page's 100 transactions, got %d (errors=%d dup=%d)", res.NewCount, res.Errors, res.Duplicates)
+	}
+	// A failed leg must not write sync state.
+	if st, err := database.GetSyncState(db, "coinbase"); err == nil {
+		t.Errorf("sync state must not be written after a failed leg, got %+v", st)
+	}
+}

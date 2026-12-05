@@ -543,6 +543,9 @@ func (c *CoinbaseConnector) syncTransfers(ctx context.Context, creds *credential
 	query := url.Values{}
 	query.Set("limit", "100")
 	current := query
+	// prevOldestID tracks the previous page's oldest entry to detect a cursor
+	// that cannot advance.
+	var prevOldestID string
 
 	for page := 0; page < maxPages; page++ {
 		path := fmt.Sprintf("/accounts/%s/transfers", acc.ID)
@@ -575,6 +578,16 @@ func (c *CoinbaseConnector) syncTransfers(ctx context.Context, creds *credential
 		if oldestTS > 0 && oldestTS <= begin.UnixMilli() {
 			return stats, maxTS, nil
 		}
+
+		// The `after` cursor is built from the oldest entry's creation date.
+		// If this page's oldest entry repeats the previous page's, the cursor
+		// cannot advance — more transfers share the cursor value than fit in
+		// one page. Fail loudly instead of spinning to maxPages and silently
+		// losing the older records.
+		if oldest.ID == prevOldestID {
+			return stats, maxTS, fmt.Errorf("transfers pagination stuck at %s: the oldest entry repeated across pages (%d transfers share the cursor value); narrow the sync window manually", oldest.CreatedAt, len(records))
+		}
+		prevOldestID = oldest.ID
 
 		// The transfers endpoint paginates on before/after dates; use the
 		// oldest entry's creation date as the `after` cursor.
