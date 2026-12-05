@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/example/wealthfolio-sync/internal/database"
+	"github.com/gyzzako/wealthfolio-sync/internal/database"
 )
 
 // Syncer is the contract for triggering a manual synchronization.

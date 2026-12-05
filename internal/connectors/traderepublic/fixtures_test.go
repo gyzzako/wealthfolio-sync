@@ -9,8 +9,8 @@ import (
 
 	"github.com/shopspring/decimal"
 
-	"github.com/example/wealthfolio-sync/internal/connectors"
-	"github.com/example/wealthfolio-sync/internal/database"
+	"github.com/gyzzako/wealthfolio-sync/internal/connectors"
+	"github.com/gyzzako/wealthfolio-sync/internal/database"
 )
 
 // fixturesDir is the repository-root fixtures directory (see

@@ -10,15 +10,15 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/example/wealthfolio-sync/internal/api"
-	"github.com/example/wealthfolio-sync/internal/config"
-	"github.com/example/wealthfolio-sync/internal/connectors"
-	"github.com/example/wealthfolio-sync/internal/connectors/coinbase"
-	"github.com/example/wealthfolio-sync/internal/connectors/okx"
-	"github.com/example/wealthfolio-sync/internal/connectors/traderepublic"
-	"github.com/example/wealthfolio-sync/internal/database"
-	wealthfolioExporter "github.com/example/wealthfolio-sync/internal/exporters/wealthfolio"
-	"github.com/example/wealthfolio-sync/internal/scheduler"
+	"github.com/gyzzako/wealthfolio-sync/internal/api"
+	"github.com/gyzzako/wealthfolio-sync/internal/config"
+	"github.com/gyzzako/wealthfolio-sync/internal/connectors"
+	"github.com/gyzzako/wealthfolio-sync/internal/connectors/coinbase"
+	"github.com/gyzzako/wealthfolio-sync/internal/connectors/okx"
+	"github.com/gyzzako/wealthfolio-sync/internal/connectors/traderepublic"
+	"github.com/gyzzako/wealthfolio-sync/internal/database"
+	wealthfolioExporter "github.com/gyzzako/wealthfolio-sync/internal/exporters/wealthfolio"
+	"github.com/gyzzako/wealthfolio-sync/internal/scheduler"
 )
 
 // Conservative HTTP timeouts: every handler is fast JSON (health/ready/

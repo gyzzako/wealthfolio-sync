@@ -1,4 +1,4 @@
-module github.com/example/wealthfolio-sync
+module github.com/gyzzako/wealthfolio-sync
 
 go 1.20
 

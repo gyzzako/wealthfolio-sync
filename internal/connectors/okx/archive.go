@@ -22,8 +22,8 @@ import (
 
 	"github.com/shopspring/decimal"
 
-	"github.com/example/wealthfolio-sync/internal/database"
-	"github.com/example/wealthfolio-sync/internal/models"
+	"github.com/gyzzako/wealthfolio-sync/internal/database"
+	"github.com/gyzzako/wealthfolio-sync/internal/models"
 )
 
 // ArchiveImportResult reports the outcome of one ImportQuarter call.
