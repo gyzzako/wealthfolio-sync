@@ -1,6 +1,8 @@
 package database
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -148,7 +150,7 @@ func TestExportRowsLifecycle(t *testing.T) {
 	}
 
 	doneNow := now + 3
-	if err := CompleteExport(db, ids, "file.csv", doneNow); err != nil {
+	if err := CompleteExport(context.Background(), db, ids, "file.csv", doneNow); err != nil {
 		t.Fatalf("CompleteExport: %v", err)
 	}
 	for _, id := range ids {
@@ -302,5 +304,35 @@ func TestCreateSyncRunAndFinish(t *testing.T) {
 	}
 	if finishedAt != now+5 {
 		t.Fatalf("expected finished_at %d, got %d", now+5, finishedAt)
+	}
+}
+
+func TestCompleteExportRespectsCancelledContext(t *testing.T) {
+	// A cancelled context must abort CompleteExport before anything is
+	// committed: rows stay PENDING and transactions stay unexported.
+	db := setupExportTestDB(t)
+	id := insertExportTestTxn(t, db, "cancelled-ctx")
+	ids := []int64{id}
+	now := time.Now().UnixMilli()
+
+	if _, err := CreateExportRows(db, ids, DestinationWealthfolioCSV, now); err != nil {
+		t.Fatalf("CreateExportRows: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := CompleteExport(ctx, db, ids, "file.csv", now+1); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+
+	var status string
+	if err := db.QueryRow("SELECT status FROM exports WHERE transaction_id=?", id).Scan(&status); err != nil {
+		t.Fatalf("scan status: %v", err)
+	}
+	if status != ExportStatusPending {
+		t.Fatalf("expected PENDING after cancelled CompleteExport, got %q", status)
+	}
+	if got := txnExportedAt(t, db, id); got != nil {
+		t.Fatalf("expected transactions.exported_at to stay NULL, got %d", *got)
 	}
 }
