@@ -49,6 +49,17 @@ const (
 	OverlapWindow = 5 * time.Minute
 
 	maxPages = 50
+
+	// Endpoint query windows: fills-history only covers the last 3 months and
+	// bills only the last 7 days. A stale LastTimestamp (long downtime) would
+	// otherwise send a begin older than the window, the endpoint rejects it,
+	// the leg fails before the sync state advances, and the same stale begin
+	// repeats forever. windowMargin buffers clock skew at the window edge.
+	// Records older than a leg's window are unreachable through that endpoint
+	// by design; the archive importer covers older history.
+	fillsMaxWindow = 90 * 24 * time.Hour
+	billsMaxWindow = 7 * 24 * time.Hour
+	windowMargin   = time.Hour
 )
 
 type OkxConnector struct {
@@ -193,6 +204,21 @@ func (c *OkxConnector) syncWindow(state connectors.SyncState) int64 {
 	return now - c.initialLookback.Milliseconds()
 }
 
+// clampWindow raises begin so it never precedes the endpoint's query window
+// (now - maxWindow + windowMargin). begin <= 0 (first sync) is returned
+// unchanged: the configured lookback already bounds it. Clamping only ever
+// raises begin, never lowers it.
+func (c *OkxConnector) clampWindow(begin int64, maxWindow time.Duration) int64 {
+	if begin <= 0 {
+		return begin
+	}
+	floor := c.now().Add(-maxWindow + windowMargin).UnixMilli()
+	if begin < floor {
+		return floor
+	}
+	return begin
+}
+
 type insertStats struct {
 	newCount int
 	dupCount int
@@ -280,7 +306,7 @@ func (c *OkxConnector) Sync(ctx context.Context, state connectors.SyncState) (co
 		}
 	}
 
-	fills, maxTS, err := c.syncFills(ctx, creds, begin)
+	fills, maxTS, err := c.syncFills(ctx, creds, c.clampWindow(begin, fillsMaxWindow))
 	syncLeg("fills", fills, maxTS, err)
 
 	deposits, maxTS, err := c.syncDeposits(ctx, creds, begin)
@@ -289,7 +315,7 @@ func (c *OkxConnector) Sync(ctx context.Context, state connectors.SyncState) (co
 	withdrawals, maxTS, err := c.syncWithdrawals(ctx, creds, begin)
 	syncLeg("withdrawals", withdrawals, maxTS, err)
 
-	bills, maxTS, err := c.syncBills(ctx, creds, begin)
+	bills, maxTS, err := c.syncBills(ctx, creds, c.clampWindow(begin, billsMaxWindow))
 	syncLeg("bills", bills, maxTS, err)
 
 	if len(legErrs) > 0 {

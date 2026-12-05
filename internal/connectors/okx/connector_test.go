@@ -444,3 +444,62 @@ func TestDefaultBaseURLIsOKXGlobal(t *testing.T) {
 		t.Fatalf("New() baseURL = %q, want the documented Global default %q", c.baseURL, DefaultBaseURL)
 	}
 }
+
+// syncWindowWithStaleState runs a full Sync against a server that records the
+// `begin` query parameter per endpoint path, and returns the recorded values.
+func syncWindowWithStaleState(t *testing.T, lastTimestamp int64) map[string]string {
+	t.Helper()
+	setTestEnv(t)
+	beginByPath := map[string]string{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		beginByPath[r.URL.Path] = r.URL.Query().Get("begin")
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, envelope(t, []interface{}{}))
+	}))
+	defer server.Close()
+
+	c := newFastConnector(openTestDB(t), server.URL)
+	c.now = func() time.Time { return time.UnixMilli(1_700_000_000_000) }
+
+	res, err := c.Sync(context.Background(), connectors.SyncState{Source: "okx", LastTimestamp: lastTimestamp})
+	if err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	if res.Errors != 0 {
+		t.Fatalf("Sync errors = %d, want 0", res.Errors)
+	}
+	return beginByPath
+}
+
+func TestSyncClampsStaleWindowsToEndpointBounds(t *testing.T) {
+	// Regression: a stale LastTimestamp (long downtime) used to send a begin
+	// older than the endpoint's window — the bills endpoint only covers the
+	// last 7 days and fills-history the last 3 months — so the leg failed,
+	// the sync state never advanced, and the same stale begin repeated
+	// forever. begin must be clamped into each endpoint's window.
+	now := time.UnixMilli(1_700_000_000_000)
+	got := syncWindowWithStaleState(t, now.Add(-120*24*time.Hour).UnixMilli())
+
+	wantFills := now.Add(-90*24*time.Hour + time.Hour).UnixMilli()
+	wantBills := now.Add(-7*24*time.Hour + time.Hour).UnixMilli()
+	if want := strconv.FormatInt(wantFills, 10); got["/api/v5/trade/fills-history"] != want {
+		t.Errorf("fills begin = %q, want clamped %q", got["/api/v5/trade/fills-history"], want)
+	}
+	if want := strconv.FormatInt(wantBills, 10); got["/api/v5/account/bills"] != want {
+		t.Errorf("bills begin = %q, want clamped %q", got["/api/v5/account/bills"], want)
+	}
+}
+
+func TestSyncDoesNotClampFreshWindows(t *testing.T) {
+	// A recent LastTimestamp is already inside both windows; clamping must
+	// only ever raise begin, never lower it.
+	now := time.UnixMilli(1_700_000_000_000)
+	got := syncWindowWithStaleState(t, now.Add(-time.Hour).UnixMilli())
+
+	want := strconv.FormatInt(now.Add(-time.Hour-time.Minute*5).UnixMilli(), 10)
+	for _, path := range []string{"/api/v5/trade/fills-history", "/api/v5/account/bills"} {
+		if got[path] != want {
+			t.Errorf("%s begin = %q, want unclamped %q", path, got[path], want)
+		}
+	}
+}
