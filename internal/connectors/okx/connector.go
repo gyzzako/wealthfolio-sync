@@ -1,5 +1,5 @@
 // Package okx implements the OKX read-only connector against the official
-// OKX REST API (https://openapi.okx.com).
+// OKX REST API (https://www.okx.com).
 //
 // It covers:
 //   - spot buys/sells          -> GET /api/v5/trade/fills-history
@@ -39,7 +39,7 @@ import (
 const (
 	// DefaultBaseURL is the official OKX production REST base URL.
 	// Regional override via OKX_BASE_URL (e.g. us.okx.com, eea.okx.com).
-	DefaultBaseURL = "https://eea.okx.com"
+	DefaultBaseURL = "https://www.okx.com"
 
 	// DefaultLookback is the initial-sync window when no state exists yet.
 	DefaultLookback = 30 * 24 * time.Hour
