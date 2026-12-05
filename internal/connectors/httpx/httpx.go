@@ -25,6 +25,10 @@ const (
 	DefaultMaxRetries = 4
 	// MaxBackoff caps the exponential backoff between retries.
 	MaxBackoff = 2 * time.Second
+	// maxRetryDrain bounds how much of a transient-failure response body is
+	// drained before a retry; beyond the cap the connection is closed rather
+	// than reused, which is acceptable for retryable statuses.
+	maxRetryDrain = 1 << 20 // 1 MiB
 )
 
 // Client is a rate-limiting, retrying HTTP client.
@@ -98,7 +102,7 @@ func (c *Client) Do(ctx context.Context, newRequest func() (*http.Request, error
 
 		if isTransient(resp.StatusCode) {
 			retryAfter := retryAfter(resp)
-			io.Copy(io.Discard, resp.Body)
+			io.Copy(io.Discard, io.LimitReader(resp.Body, maxRetryDrain))
 			resp.Body.Close()
 			if attempt >= c.MaxRetries {
 				return nil, fmt.Errorf("HTTP %s after %d attempt(s)", resp.Status, attempt+1)
