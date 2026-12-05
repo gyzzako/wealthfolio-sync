@@ -10,9 +10,9 @@ import (
 
 	"github.com/shopspring/decimal"
 
-	"github.com/example/wealthfolio-sync/internal/connectors"
-	"github.com/example/wealthfolio-sync/internal/database"
-	"github.com/example/wealthfolio-sync/internal/models"
+	"github.com/gyzzako/wealthfolio-sync/internal/connectors"
+	"github.com/gyzzako/wealthfolio-sync/internal/database"
+	"github.com/gyzzako/wealthfolio-sync/internal/models"
 )
 
 // seedMetricsDB builds a small synthetic dataset: three sources (one per
@@ -83,7 +83,7 @@ func seedMetricsDB(t *testing.T) (*database.DB, int64) {
 			t.Fatalf("expected insert for %s", id)
 		}
 	}
-	txns, err := database.GetUnexportedTransactions(db)
+	txns, _, err := database.GetUnexportedTransactions(db)
 	if err != nil {
 		t.Fatalf("get unexported: %v", err)
 	}

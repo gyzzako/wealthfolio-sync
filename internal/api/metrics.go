@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/example/wealthfolio-sync/internal/database"
+	"github.com/gyzzako/wealthfolio-sync/internal/database"
 )
 
 // metricsContentType is the Prometheus text exposition media type.
