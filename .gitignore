@@ -1,5 +1,5 @@
 # Go binaries
-wealthfolio-sync
+/wealthfolio-sync
 
 # Build artifacts
 /dist
