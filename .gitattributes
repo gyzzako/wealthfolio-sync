@@ -1,0 +1,4 @@
+# Go source: keep LF everywhere. gofmt requires LF, and with
+# core.autocrlf=true a normal checkout re-introduces CRLF and flags
+# every file. The eol=lf attribute wins over autocrlf for .go files.
+*.go text eol=lf
