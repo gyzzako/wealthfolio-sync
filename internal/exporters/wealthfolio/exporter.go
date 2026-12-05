@@ -56,13 +56,22 @@ func (e *Exporter) Export(ctx context.Context) error {
 		return fmt.Errorf("reset stale exports: %w", err)
 	}
 
-	txns, err := database.GetUnexportedTransactions(e.db)
+	txns, skipped, err := database.GetUnexportedTransactions(e.db)
 	if err != nil {
 		return fmt.Errorf("fetch unexported transactions: %w", err)
 	}
+
+	// Corrupt rows are surfaced, not silently zeroed: each skip is logged,
+	// its export row marked FAILED (visible via /status), and a summary
+	// error joined into the result. Clean rows still export.
+	var skipErr error
+	if len(skipped) > 0 {
+		skipErr = e.recordSkipped(skipped, now)
+	}
+
 	if len(txns) == 0 {
 		slog.Info("no unexported transactions - nothing to export")
-		return nil
+		return skipErr
 	}
 
 	// Group by source so each source lands in its own CSV, written and
@@ -83,7 +92,41 @@ func (e *Exporter) Export(ctx context.Context) error {
 			errs = append(errs, err)
 		}
 	}
-	return errors.Join(errs...)
+	return errors.Join(append([]error{skipErr}, errs...)...)
+}
+
+// recordSkipped surfaces transactions excluded for unparseable decimal
+// fields: each is logged in full, and a FAILED export row records the reason
+// so the /status endpoint exposes it. The transactions keep exported_at NULL
+// so they are retried after manual repair. The returned summary error is
+// joined into Export's result.
+func (e *Exporter) recordSkipped(skipped []database.SkippedTransaction, now int64) error {
+	order := make([]int64, 0, len(skipped))
+	reasons := map[int64]string{}
+	seen := map[int64]bool{}
+	for _, s := range skipped {
+		slog.Error("skipping transaction with unparseable decimal field",
+			"transaction_id", s.ID, "field", s.Field, "value", s.Value, "error", s.Err)
+		if !seen[s.ID] {
+			seen[s.ID] = true
+			order = append(order, s.ID)
+		}
+		part := fmt.Sprintf("%s=%q: %v", s.Field, s.Value, s.Err)
+		if reasons[s.ID] == "" {
+			reasons[s.ID] = part
+		} else {
+			reasons[s.ID] += "; " + part
+		}
+	}
+	if _, err := database.CreateExportRows(e.db, order, database.DestinationWealthfolioCSV, now); err != nil {
+		slog.Error("failed to create export rows for skipped transactions", "error", err)
+	}
+	for _, id := range order {
+		if err := database.FailExport(e.db, []int64{id}, reasons[id], now); err != nil {
+			slog.Error("failed to mark skipped transaction failed", "transaction_id", id, "error", err)
+		}
+	}
+	return fmt.Errorf("%d transaction(s) skipped: unparseable decimal fields (details in logs and /status)", len(order))
 }
 
 // exportSource exports one source's transactions: writes one CSV file named

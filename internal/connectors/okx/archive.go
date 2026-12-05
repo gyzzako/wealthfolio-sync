@@ -264,7 +264,10 @@ func mergeConversionLegs(legs []archiveRow) (models.Transaction, bool) {
 	if err != nil || amount.IsZero() {
 		amount = price.Mul(qty)
 	}
-	fee := parseDecimal(quoteLeg.Fee)
+	fee, err := parseDecimal(quoteLeg.Fee)
+	if err != nil {
+		return models.Transaction{}, false
+	}
 
 	txType := models.TxTypeBuy
 	if balChg.Sign() < 0 {
@@ -621,17 +624,15 @@ func isTradeSubType(subType string) bool {
 	return false
 }
 
-// parseDecimal parses a decimal string, returning zero for empty or invalid input.
-func parseDecimal(raw string) decimal.Decimal {
+// parseDecimal parses a decimal string. Empty input is a legitimate zero;
+// invalid input is an error so callers can reject the row instead of
+// silently writing zero.
+func parseDecimal(raw string) (decimal.Decimal, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
-		return decimal.Zero
+		return decimal.Zero, nil
 	}
-	d, err := decimal.NewFromString(raw)
-	if err != nil {
-		return decimal.Zero
-	}
-	return d
+	return decimal.NewFromString(raw)
 }
 
 // parseInt parses an integer, returning 0 for empty or invalid input.
@@ -649,7 +650,7 @@ func parseInt(raw string) int64 {
 
 // rowTransaction converts one parsed CSV row into a Transaction. ok is false
 // when the row cannot be converted (missing bill ID or timestamp, or
-// unparseable quantity/price for trades).
+// unparseable quantity/price/fee).
 func rowTransaction(row archiveRow) (models.Transaction, bool) {
 	if row.BillID == "" {
 		return models.Transaction{}, false
@@ -675,6 +676,10 @@ func rowTransaction(row archiveRow) (models.Transaction, bool) {
 		if err != nil {
 			return models.Transaction{}, false
 		}
+		fee, err := parseDecimal(row.Fee)
+		if err != nil {
+			return models.Transaction{}, false
+		}
 		asset, quote := splitInstId(row.InstId)
 		txn := models.Transaction{
 			Source:         "okx",
@@ -687,7 +692,7 @@ func rowTransaction(row archiveRow) (models.Transaction, bool) {
 			Price:          price,
 			Amount:         price.Mul(qty),
 			AmountCurrency: quote,
-			Fee:            parseDecimal(row.Fee),
+			Fee:            fee,
 			FeeCurrency:    "",
 			Timestamp:      ts,
 			CreatedAt:      time.Now().UnixMilli(),
@@ -705,19 +710,28 @@ func rowTransaction(row archiveRow) (models.Transaction, bool) {
 		return txn, true
 	}
 
-	// Non-trade bills, mirroring the connector's normalizeBill.
+	// Non-trade bills, mirroring the connector's normalizeBill. Corrupt
+	// decimal fields reject the row instead of silently zeroing it.
+	sz, err := parseDecimal(row.Sz)
+	if err != nil {
+		return models.Transaction{}, false
+	}
+	fee, err := parseDecimal(row.Fee)
+	if err != nil {
+		return models.Transaction{}, false
+	}
 	txn := models.Transaction{
 		Source:         "okx",
 		Account:        "",
 		ExternalID:     row.BillID,
 		Type:           models.TxTypeOther,
 		Asset:          row.Ccy,
-		Quantity:       parseDecimal(row.Sz),
+		Quantity:       sz,
 		QuoteCurrency:  row.Ccy,
 		Price:          decimal.Zero,
-		Amount:         parseDecimal(row.Sz),
+		Amount:         sz,
 		AmountCurrency: row.Ccy,
-		Fee:            parseDecimal(row.Fee),
+		Fee:            fee,
 		FeeCurrency:    row.Ccy,
 		Timestamp:      ts,
 		CreatedAt:      time.Now().UnixMilli(),
