@@ -56,14 +56,26 @@ func (s *Scheduler) Run() {
 
 	<-s.ctx.Done()
 	s.cron.Stop()
+	// Hold mu across Wait: SyncNow's TryLock then fails during the drain, so
+	// no inFlight.Add can run concurrently with Wait (a WaitGroup-contract
+	// violation that could let Run return — and main close the DB — while a
+	// sync is still starting).
+	s.mu.Lock()
 	s.inFlight.Wait()
+	s.mu.Unlock()
 	slog.Info("scheduler stopped")
 }
 
 // SyncNow starts a synchronization in the background using the scheduler's
-// context. It returns false when a synchronization is already in progress,
-// so cron ticks and manual /sync triggers can never overlap.
+// context. It returns false when a synchronization is already in progress or
+// shutdown has begun, so cron ticks and manual /sync triggers can never
+// overlap and none can outlive Run's drain.
 func (s *Scheduler) SyncNow() bool {
+	if s.ctx.Err() != nil {
+		// Best-effort: reject new syncs once shutdown has begun so a late
+		// /sync cannot outlive Run's drain.
+		return false
+	}
 	if !s.mu.TryLock() {
 		return false
 	}
