@@ -36,7 +36,8 @@ Pipeline: **Source → Normalize → Persist → Deduplicate → Export**.
 - `internal/config` — env-var config (`.env` is gitignored; never log values).
 - `internal/models` — transaction model; `decimal.Decimal` for all financial values;
   UTC timestamps stored as int64 **milliseconds**.
-- `internal/database` — schema migrations (`database.go`), `InsertTransaction`
+- `internal/database` — schema migrations (`database.go`) + versioned once-only
+  migration registry (`migrations.go`), `InsertTransaction`
   (`INSERT OR IGNORE` → `(inserted bool, err error)`), sync-state get/upsert,
   export helpers (`exporter.go`), import-file dedup.
 - `internal/connectors` — `Connector` interface (`Name()`, `Sync(ctx, state) (SyncResult, error)`).
