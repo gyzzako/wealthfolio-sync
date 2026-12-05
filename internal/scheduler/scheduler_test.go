@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/example/wealthfolio-sync/internal/config"
 	"github.com/example/wealthfolio-sync/internal/connectors"
@@ -69,6 +70,66 @@ func TestSyncNowGuardsOverlap(t *testing.T) {
 		t.Error("expected SyncNow to start again after the first sync finished")
 	}
 	sched.inFlight.Wait()
+}
+
+func TestSyncNowRejectedAfterShutdownStarts(t *testing.T) {
+	// Regression: a /sync arriving after the shutdown signal used to spawn a
+	// background sync that could outlive Run's drain — main closes the DB
+	// right after Run returns. SyncNow must refuse once the context is done.
+	db := openTestDB(t)
+	cfg := &config.Config{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sched := New(cfg, db, []connectors.Connector{&stubConnector{}}, wealthfolioExporter.New(db, cfg), ctx)
+
+	cancel()
+	if sched.SyncNow() {
+		t.Fatal("expected SyncNow to be rejected after the context is cancelled")
+	}
+}
+
+func TestRunDrainsInFlightSyncAndRejectsNewOnes(t *testing.T) {
+	// Shutdown contract: Run must not return while a sync is in flight, and
+	// a /sync racing the drain must be rejected. (The mu-across-Wait half of
+	// the fix is structural: the Add-vs-Wait interleaving it forbids is not
+	// deterministically testable without the race detector.)
+	db := openTestDB(t)
+	cfg := &config.Config{SyncInterval: time.Hour}
+	stub := &blockingConnector{
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sched := New(cfg, db, []connectors.Connector{stub}, wealthfolioExporter.New(db, cfg), ctx)
+
+	runDone := make(chan struct{})
+	go func() {
+		sched.Run()
+		close(runDone)
+	}()
+
+	if !sched.SyncNow() {
+		t.Fatal("expected the first SyncNow to start")
+	}
+	<-stub.entered // sync is in flight and holds mu
+
+	cancel() // shutdown signal; Run proceeds to its drain
+	select {
+	case <-runDone:
+		t.Fatal("Run returned while a sync was still in flight")
+	case <-time.After(50 * time.Millisecond):
+	}
+	if sched.SyncNow() {
+		t.Error("expected SyncNow to be rejected during the shutdown drain")
+	}
+
+	close(stub.release) // let the sync finish; Run's drain can complete now
+	select {
+	case <-runDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not return after the in-flight sync finished")
+	}
 }
 
 func TestSyncErrorIsPersisted(t *testing.T) {
