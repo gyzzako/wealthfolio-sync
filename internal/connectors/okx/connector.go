@@ -436,6 +436,22 @@ func fillTime(rec fillRecord) int64 {
 	return 0
 }
 
+// parseDecimalLogged parses an optional decimal field of an API record.
+// Empty input is a legitimate zero. Invalid input is logged loudly — the
+// raw record is preserved in RawPayload — and zero is returned: rejecting
+// the record would drop a real movement, and sync state advances past it,
+// so dedup would block any repair re-fetch.
+func parseDecimalLogged(raw, field, externalID, leg string) decimal.Decimal {
+	d, err := parseDecimal(raw)
+	if err != nil {
+		slog.Error("invalid decimal field in source record; using zero",
+			"source", "okx", "leg", leg, "field", field, "external_id", externalID,
+			"value", raw, "error", err)
+		return decimal.Zero
+	}
+	return d
+}
+
 func normalizeFill(rec fillRecord) (models.Transaction, bool) {
 	if rec.BillId == "" {
 		return models.Transaction{}, false
@@ -454,12 +470,7 @@ func normalizeFill(rec fillRecord) (models.Transaction, bool) {
 		return models.Transaction{}, false
 	}
 
-	fee := decimal.Zero
-	if strings.TrimSpace(rec.Fee) != "" {
-		if d, err := decimal.NewFromString(strings.TrimSpace(rec.Fee)); err == nil {
-			fee = d
-		}
-	}
+	fee := parseDecimalLogged(rec.Fee, "fee", rec.BillId, "fills")
 
 	asset, quote := splitInstId(rec.InstId)
 
@@ -695,12 +706,7 @@ func normalizeWithdrawal(rec withdrawalRecord) (models.Transaction, bool) {
 		return models.Transaction{}, false
 	}
 
-	fee := decimal.Zero
-	if strings.TrimSpace(rec.Fee) != "" {
-		if d, err := decimal.NewFromString(strings.TrimSpace(rec.Fee)); err == nil {
-			fee = d
-		}
-	}
+	fee := parseDecimalLogged(rec.Fee, "fee", rec.WdId, "withdrawals")
 
 	txn := models.Transaction{
 		Source:         "okx",
@@ -815,19 +821,9 @@ func normalizeBill(rec billRecord) (models.Transaction, bool) {
 		return models.Transaction{}, false
 	}
 
-	sz := decimal.Zero
-	if strings.TrimSpace(rec.Sz) != "" {
-		if d, err := decimal.NewFromString(strings.TrimSpace(rec.Sz)); err == nil {
-			sz = d
-		}
-	}
+	sz := parseDecimalLogged(rec.Sz, "sz", rec.BillId, "bills")
 
-	fee := decimal.Zero
-	if strings.TrimSpace(rec.Fee) != "" {
-		if d, err := decimal.NewFromString(strings.TrimSpace(rec.Fee)); err == nil {
-			fee = d
-		}
-	}
+	fee := parseDecimalLogged(rec.Fee, "fee", rec.BillId, "bills")
 
 	txType := models.TxTypeOther
 	if rec.Type == "1" {

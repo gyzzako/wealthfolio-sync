@@ -382,6 +382,16 @@ func (c *CoinbaseConnector) syncLedger(ctx context.Context, creds *credentials, 
 	return stats, maxTS, nil
 }
 
+// logInvalidDecimal records a decimal field of a source record that could
+// not be parsed. The raw record is preserved in RawPayload; callers apply
+// their fallback (zero or the entry amount) so a corrupt detail never drops
+// a real movement.
+func logInvalidDecimal(raw, field, externalID, leg string, err error) {
+	slog.Error("invalid decimal field in source record",
+		"source", "coinbase", "leg", leg, "field", field, "external_id", externalID,
+		"value", raw, "error", err)
+}
+
 // normalizeLedgerEntry maps a ledger entry to a normalized transaction.
 // Asset/amount come from the account currency unless the entry is a match,
 // where the asset and quote derive from the product_id in details.
@@ -434,16 +444,19 @@ func normalizeLedgerEntry(rec ledgerEntry, acc account) (models.Transaction, boo
 		txn.Asset = base
 		txn.QuoteCurrency = quote
 		if sizeStr := rec.Details["size"]; sizeStr != "" {
-			if size, err := decimal.NewFromString(strings.TrimSpace(sizeStr)); err == nil {
-				txn.Quantity = size
-			} else {
+			if size, err := decimal.NewFromString(strings.TrimSpace(sizeStr)); err != nil {
+				logInvalidDecimal(sizeStr, "size", rec.ID, "ledger", err)
 				txn.Quantity = abs(amt)
+			} else {
+				txn.Quantity = size
 			}
 		} else {
 			txn.Quantity = abs(amt)
 		}
 		if priceStr := rec.Details["price"]; priceStr != "" {
-			if price, err := decimal.NewFromString(strings.TrimSpace(priceStr)); err == nil {
+			if price, err := decimal.NewFromString(strings.TrimSpace(priceStr)); err != nil {
+				logInvalidDecimal(priceStr, "price", rec.ID, "ledger", err)
+			} else {
 				txn.Price = price
 			}
 		}
