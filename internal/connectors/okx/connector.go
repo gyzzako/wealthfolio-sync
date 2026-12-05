@@ -405,7 +405,14 @@ func (c *OkxConnector) syncFills(ctx context.Context, creds *credentials, begin 
 		oldest := records[len(records)-1]
 		// Guard against a misbehaving server looping on the same page.
 		oldestTS := fillTime(oldest)
-		if oldestTS <= begin {
+		if oldestTS <= 0 {
+			// The guard cannot judge without a timestamp. The real cursor is
+			// ID-based (after=BillId) and the maxPages cap bounds the loop,
+			// so continue — but say so loudly.
+			slog.Error("oldest fill on page lacks usable timestamp; timestamp guard skipped",
+				"source", "okx", "leg", "fills", "external_id", oldest.BillId,
+				"fill_time", oldest.FillTime, "ts", oldest.Ts)
+		} else if oldestTS <= begin {
 			return stats, maxTS, nil
 		}
 		current = url.Values{}
@@ -458,6 +465,9 @@ func normalizeFill(rec fillRecord) (models.Transaction, bool) {
 	}
 	ts := fillTime(rec)
 	if ts <= 0 {
+		slog.Error("record without usable timestamp; rejected",
+			"source", "okx", "leg", "fills", "field", "ts", "external_id", rec.BillId,
+			"fill_time", rec.FillTime, "ts", rec.Ts)
 		return models.Transaction{}, false
 	}
 
@@ -573,8 +583,20 @@ func (c *OkxConnector) syncDeposits(ctx context.Context, creds *credentials, beg
 
 		// Reverse-chronological: the last record is the oldest.
 		oldest := pageRecords[len(pageRecords)-1]
-		oldestTS, _ := strconv.ParseInt(oldest.Ts, 10, 64)
-		if len(pageRecords) < 100 || oldestTS <= begin {
+		if len(pageRecords) < 100 {
+			return stats, maxTS, nil
+		}
+		oldestTS, oldestTSErr := strconv.ParseInt(oldest.Ts, 10, 64)
+		if oldestTSErr != nil || oldestTS <= 0 {
+			// The `after` cursor is built from this timestamp; without a
+			// usable one pagination cannot continue. Stop loudly — older
+			// records will be missed until the data is fixed upstream.
+			slog.Error("oldest deposit lacks usable timestamp; cannot build after-cursor, stopping leg pagination",
+				"source", "okx", "leg", "deposits", "external_id", oldest.DepId,
+				"value", oldest.Ts, "error", oldestTSErr)
+			return stats, maxTS, nil
+		}
+		if oldestTS <= begin {
 			return stats, maxTS, nil
 		}
 
@@ -594,6 +616,9 @@ func normalizeDeposit(rec depositRecord) (models.Transaction, bool) {
 	}
 	ts, err := strconv.ParseInt(rec.Ts, 10, 64)
 	if err != nil || ts <= 0 {
+		slog.Error("record without usable timestamp; rejected",
+			"source", "okx", "leg", "deposits", "field", "ts", "external_id", rec.DepId,
+			"value", rec.Ts, "error", err)
 		return models.Transaction{}, false
 	}
 	amt, err := decimal.NewFromString(strings.TrimSpace(rec.Amt))
@@ -679,8 +704,20 @@ func (c *OkxConnector) syncWithdrawals(ctx context.Context, creds *credentials, 
 		}
 
 		oldest := pageRecords[len(pageRecords)-1]
-		oldestTS, _ := strconv.ParseInt(oldest.Ts, 10, 64)
-		if len(pageRecords) < 100 || oldestTS <= begin {
+		if len(pageRecords) < 100 {
+			return stats, maxTS, nil
+		}
+		oldestTS, oldestTSErr := strconv.ParseInt(oldest.Ts, 10, 64)
+		if oldestTSErr != nil || oldestTS <= 0 {
+			// The `after` cursor is built from this timestamp; without a
+			// usable one pagination cannot continue. Stop loudly — older
+			// records will be missed until the data is fixed upstream.
+			slog.Error("oldest withdrawal lacks usable timestamp; cannot build after-cursor, stopping leg pagination",
+				"source", "okx", "leg", "withdrawals", "external_id", oldest.WdId,
+				"value", oldest.Ts, "error", oldestTSErr)
+			return stats, maxTS, nil
+		}
+		if oldestTS <= begin {
 			return stats, maxTS, nil
 		}
 
@@ -699,6 +736,9 @@ func normalizeWithdrawal(rec withdrawalRecord) (models.Transaction, bool) {
 	}
 	ts, err := strconv.ParseInt(rec.Ts, 10, 64)
 	if err != nil || ts <= 0 {
+		slog.Error("record without usable timestamp; rejected",
+			"source", "okx", "leg", "withdrawals", "field", "ts", "external_id", rec.WdId,
+			"value", rec.Ts, "error", err)
 		return models.Transaction{}, false
 	}
 	amt, err := decimal.NewFromString(strings.TrimSpace(rec.Amt))
@@ -796,7 +836,12 @@ func (c *OkxConnector) syncBills(ctx context.Context, creds *credentials, begin 
 		}
 		oldest := pageRecords[len(pageRecords)-1]
 		oldestTS, _ := strconv.ParseInt(oldest.Ts, 10, 64)
-		if oldestTS <= begin {
+		if oldestTS <= 0 {
+			// ID-based cursor (after=BillId): the guard cannot judge without
+			// a timestamp — skip it loudly and let maxPages bound the loop.
+			slog.Error("oldest bill on page lacks usable timestamp; timestamp guard skipped",
+				"source", "okx", "leg", "bills", "external_id", oldest.BillId, "ts", oldest.Ts)
+		} else if oldestTS <= begin {
 			return stats, maxTS, nil
 		}
 
@@ -818,6 +863,9 @@ func normalizeBill(rec billRecord) (models.Transaction, bool) {
 	}
 	ts, err := strconv.ParseInt(rec.Ts, 10, 64)
 	if err != nil || ts <= 0 {
+		slog.Error("record without usable timestamp; rejected",
+			"source", "okx", "leg", "bills", "field", "ts", "external_id", rec.BillId,
+			"value", rec.Ts, "error", err)
 		return models.Transaction{}, false
 	}
 
